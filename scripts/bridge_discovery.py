@@ -16,6 +16,7 @@ SKIP = {
     'dist', 'build', 'target', 'coverage', 'out', 'bin', 'obj', 'generated', 'cache', 'tmp', 'temp',
     'logs', 'fixtures', 'test', 'tests', 'secrets', 'credentials', 'keys', 'worktrees', 'pods',
 }
+ARCHIVE_DIRS = {'archive', 'archives', 'backup', 'backups', '归档', '备份'}
 DEVICE = re.compile(r'(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', re.I)
 ROLES = {
     'web': ('Web 前端', '前端开发', ['前端', 'web', '网页', '页面', '按钮', '界面']),
@@ -106,13 +107,19 @@ def technology(files):
     return list(dict.fromkeys(stack))
 
 
-def role_for(folder, files, stack):
+def named_role(folder):
     name = folder.name.lower()
     if name in ROLES or name in ALIASES:
         return ALIASES.get(name, name)
     for word in re.split('[-_.]', name):
         if word in ROLES or word in ALIASES:
             return ALIASES.get(word, word)
+    return ''
+
+
+def role_for(folder, files, stack):
+    if known := named_role(folder):
+        return known
     # Interpret only known hints. Never copy README or manifest content into the proposal.
     readme = next((files[key] for key in ('readme.md', 'readme.rst', 'readme.txt', 'readme') if key in files), None)
     heading = read_head(readme, 2048).strip().split('\n', 1)[0]
@@ -164,7 +171,8 @@ def discover(root: Path) -> dict:
             if not eligible(entry.name) or linked(entry):
                 continue
             if entry.is_dir():
-                children.append(entry)
+                if entry.name.lower() not in ARCHIVE_DIRS:
+                    children.append(entry)
             elif entry.is_file():
                 files[entry.name.lower()] = entry
         stack = technology(files)
@@ -184,7 +192,8 @@ def discover(root: Path) -> dict:
             for child in children:
                 if not (stack or role) or child.name.lower() not in ('src', 'scripts', 'lib'):
                     inspect(child)
-        if folder != root and role and not has_links and len(candidates) == before:
+        # A README may mention the application its screenshots depict without containing its code.
+        if folder != root and named_role(folder) and not has_links and len(candidates) == before:
             candidates[relative] = (role, stack)
         if folder == root and stack and not links and all(r == 'docs' for r, _ in candidates.values()):
             candidates.clear()
@@ -192,7 +201,8 @@ def discover(root: Path) -> dict:
 
     inspect(root)
     for link in links:
-        candidates.setdefault(link, (role_for(Path(link), {}, []), []))
+        if not any(part.lower() in ARCHIVE_DIRS for part in link.split('/')):
+            candidates.setdefault(link, (role_for(Path(link), {}, []), []))
     if len(candidates) > 64:
         raise ValueError('发现超过 64 个组件，请缩小扫描范围。')
     if len({path.lower() for path in candidates}) != len(candidates):
@@ -223,4 +233,9 @@ def discover(root: Path) -> dict:
         client = 'web' if 'web' in unique else 'desktop'
         server = 'api' if 'api' in unique else 'server'
         routes['全栈开发' if client == 'web' else '双端开发'] = [unique[client], unique[server]]
+    else:
+        # Extra tooling must not hide a unique native pair. Never guess across product families.
+        for client, server, label in (('desktop', 'server', '双端开发'), ('web', 'api', '全栈开发')):
+            if client in unique and server in unique:
+                routes[label] = [unique[client], unique[server]]
     return dict(components=components, routes=routes)

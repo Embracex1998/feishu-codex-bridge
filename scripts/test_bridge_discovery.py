@@ -103,6 +103,55 @@ class Discovery(unittest.TestCase):
         self.assertEqual({keys[0] for keys in routes.values()}, set(components))
         self.assertNotIn('全栈开发', routes)
 
+    def test_archives_do_not_shadow_live_pair_and_explicit_roots_still_work(self):
+        self.add('desktop/package.json', '{}')
+        self.add('server/requirements.txt')
+        for name in ('archive', 'nested/Archives', 'backup', 'Backups', '归档', '旧资料/备份'):
+            self.add(f'{name}/old/desktop/package.json', '{}')
+            self.add(f'{name}/old/server/requirements.txt')
+        components, routes = self.scan()
+        self.assertEqual(set(components), {'desktop', 'server'})
+        self.assertEqual(routes['双端开发'], ['desktop', 'server'])
+        self.assertEqual(discover(self.root / 'archive')['routes']['双端开发'], ['desktop', 'server'])
+
+    def test_native_gitlink_pair_survives_other_web_tooling(self):
+        (self.root / '.git').mkdir()
+        self.add('tools/report/package.json', '{"dependencies":{"vite":"1"}}')
+        self.add('archive/server-copy/pyproject.toml')
+        index = b'160000 sha 0\tdesktop\0' b'160000 sha 0\tserver\0'
+        with patch('subprocess.run', return_value=CompletedProcess([], 0, index)):
+            components, routes = self.scan()
+        self.assertEqual(set(components), {'desktop', 'server', 'report'})
+        self.assertEqual(routes['客户端开发'], ['desktop'])
+        self.assertEqual(routes['服务端开发'], ['server'])
+        self.assertEqual(routes['双端开发'], ['desktop', 'server'])
+        self.assertNotIn('全栈开发', routes)
+
+    def test_ambiguous_native_pair_has_no_combined_route(self):
+        for folder in ('desktop', 'client', 'server', 'web'):
+            self.add(f'{folder}/package.json', '{}')
+        _, routes = self.scan()
+        self.assertNotIn('双端开发', routes)
+        self.assertNotIn('全栈开发', routes)
+
+    def test_readme_in_asset_directory_does_not_invent_an_application(self):
+        self.add('assets/banners/README.md', '# 管理后台图片交付')
+        self.add('assets/banners/hero.png')
+        self.add('components/ops/README.md', '# 管理后台应用')
+        self.add('components/ops/package.json', '{}')
+        components, routes = self.scan()
+        self.assertEqual(set(components), {'ops'})
+        self.assertEqual(routes['管理后台开发'], ['ops'])
+
+    def test_archived_gitlinks_skip_discovery_without_claiming_the_parent(self):
+        (self.root / '.git').mkdir()
+        self.add('desktop/package.json')
+        index = b'160000 sha 0\tArchive/desktop\0' b'160000 sha 0\tserver\0'
+        with patch('subprocess.run', return_value=CompletedProcess([], 0, index)):
+            components, routes = self.scan()
+        self.assertEqual(set(components), {'desktop', 'server'})
+        self.assertEqual(routes['双端开发'], ['desktop', 'server'])
+
     def test_manifests_inside_named_wrapper_win_over_parent_directory(self):
         self.add('frontend/shop/package.json', '{"dependencies":{"vue":"3"}}')
         self.add('frontend/admin/package.json', '{}')
