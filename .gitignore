@@ -30,6 +30,7 @@ config.json
 status.json
 ledger.json
 receipts/
+autofill/
 session.json
 *.lock
 *.log*

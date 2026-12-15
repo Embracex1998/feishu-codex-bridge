@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field as data_field
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +17,7 @@ from bridge_config import MAPPING, PROFILE, ROUTES, require_profile
 from bridge_suggest import task_suggestion
 from bridge_policy import decide
 from bridge_devices import alias
+import bridge_autofill as fill
 
 ASSIGN = 'Codex 派单'
 ACCEPT = '提交验收'
@@ -72,6 +73,8 @@ class Task:
     immediate: bool = False
     device: str = ''
     agent: str = ''
+    cells: dict = data_field(default_factory=dict)
+    core: str = ''
 
     @property
     def published(self):
@@ -183,7 +186,11 @@ def resolve_targets():
 
 
 def fields(source):
-    return SOURCE_FIELDS[source] + (ASSIGNEES if 'coordinator' in PROFILE else ())
+    base = SOURCE_FIELDS[source] + (ASSIGNEES if 'coordinator' in PROFILE else ())
+    extra = PROFILE.get('autoFill', {}).get(source, {})
+    if set(extra).intersection(base) - {'验收标准', '所属模块', '类型'}:
+        raise ValueError('原表控制列不允许自动补全。')
+    return base + tuple(k for k in extra if k not in base)
 
 
 def token(task, rev):
@@ -226,8 +233,9 @@ def task_from_record(source, id_, rec):
     business = {k: rec[k] for k in fields(source) if k not in RELEASE_FIELDS}
     if source == '测试':
         business['图片'] = image_metadata(business['图片'])
-    serialized = json.dumps(business, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-    digest = hashlib.sha256(serialized.encode('utf-8')).hexdigest()
+    cells = {k: fill.cell(business[k]) for k in PROFILE.get('autoFill', {}).get(source, {})}
+    core = fill.fingerprint({k: v for k, v in business.items() if k not in cells})
+    digest = fill.digest(core, cells)
     review = []
     device, agent = (text(business.get(name)) for name in ASSIGNEES)
     if any(v and not alias(v) for v in (device, agent)):
@@ -266,11 +274,14 @@ def task_from_record(source, id_, rec):
                              for image in business['图片']]
     if not title:
         review.append('缺少任务标题' if source == '研发' else '缺少问题描述')
+    extra = {k: v for k, v in cells.items() if v and k not in SOURCE_FIELDS[source]}
+    if extra:
+        notes['补充业务资料（可能由 AI 生成，需核实）'] = extra
     return Task(source, id_, title, state, area, '、'.join(review), acceptance, link, route,
                 json.dumps(notes, ensure_ascii=False), release=release, stamp=stamp, publisher=publisher,
                 progress=text(rec['Codex 执行状态']), session=text(rec['Codex 会话']), digest=digest,
                 immediate=bool(route) and immediate_requested(rec[title_field], rec[detail_field]),
-                device=device, agent=agent)
+                device=device, agent=agent, cells=cells, core=core if cells else '')
 
 
 def fetch(read=lark, *, targets=None):
@@ -295,12 +306,15 @@ def main():
     parser.add_argument('--ai', action='store_true',
                         help='配合 --record，将该条未派单任务的标题、模块、说明与映射交给 Codex 推荐范围')
     parser.add_argument('--decision', action='store_true', help='配合 --record 按 taskPolicy 预览处理建议，可能请求模型')
+    parser.add_argument('--fill', action='store_true', help='配合 --record 预览原行空白业务列的 AI 补全，不写入')
     parser.add_argument('--json', action='store_true', help='按 JSON 输出')
     args = parser.parse_args()
     if args.ai and not (args.record and MAPPING):
         parser.error('--ai 需要已确认的项目映射和 --record 记录 ID。')
     if args.decision and (not args.record or 'taskPolicy' not in PROFILE):
         parser.error('--decision 需要 taskPolicy 和 --record 记录 ID。')
+    if args.fill and (not args.record or 'autoFill' not in PROFILE):
+        parser.error('--fill 需要 autoFill 和 --record 记录 ID。')
     if args.record is not None and not RECORD_ID.fullmatch(args.record):
         parser.error('--record 需要有效的记录 ID。')
     items = fetch()
@@ -311,8 +325,13 @@ def main():
     else:
         selected = [item for item in items if args.all or item.route or item.release == '已发布']
     decision = decide(selected[0], PROFILE['taskPolicy'], ROUTES) if args.decision else None
+    if args.fill and not selected[0].cells:
+        parser.error('此来源没有启用 autoFill。')
+    proposal = fill.suggest(selected[0], PROFILE['autoFill'][selected[0].source]) if args.fill else None
     if args.json:
         rows = [asdict(t) for t in selected]
+        if proposal is not None:
+            rows[0]['autoFill'] = proposal
         if decision:
             rows[0]['decision'] = asdict(decision)
         if MAPPING:
@@ -331,6 +350,8 @@ def main():
         if task.review:
             label += ' · ' + task.review
         print(f'[{task.source} · {label}] {task.id}  {task.title}')
+        if proposal is not None:
+            print('  补全预览', json.dumps(proposal, ensure_ascii=False))
         if decision:
             print('  ' + ' · '.join(filter(None, [decision.mode, decision.reason, decision.advice])))
         if MAPPING:

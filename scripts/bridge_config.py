@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from bridge_schema import mapping_binding, string_list, unique_keys, validate_mapping
 from bridge_policy import validate_policy
 from bridge_devices import validate_devices
+import bridge_autofill
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILE = ROOT / 'bridge.local.json'
@@ -103,6 +104,10 @@ def validate_profile(data):
     if 'worker' not in data or 'coordinator' in data or 'targets' in data:
         validate_targets(data.get('targets'))
     validate_customization(data)
+    if 'autoFill' in data:
+        if 'worker' in data and 'coordinator' not in data:
+            raise ValueError('请只在协调端配置 autoFill。')
+        bridge_autofill.validate(data['autoFill'])
     if 'taskPolicy' in data:
         validate_policy(data['taskPolicy'], routes(data))
     progress = data.get('gitProgress', {})

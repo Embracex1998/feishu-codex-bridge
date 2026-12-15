@@ -20,6 +20,7 @@ from uuid import UUID
 
 import bridge_sessions as sessions
 import bridge_policy as policy
+import bridge_autofill as fill
 from bridge_fleet import Broker, ref
 from bridge_transport import serving
 from bridge_config import (HOME, MAPPING, PREFIX, PROFILE, PROFILE_FILE, REPOS, check_binding, mapping_binding,
@@ -191,17 +192,27 @@ def revision(cfg, task, read=lark):
     """
     business = set(fields(task.source)) - set(RELEASE_FIELDS)
     last_edit = last_status = 0
+    edits = []
     for item in history(cfg, task, read):
         rev = int(item['rev'])
         changes = {f['field_name'] for f in item.get('field_changes') or []}
         if '发布时间' in changes:
             if last_status > rev:
                 return None
+            if task.cells:
+                receipt = fill.receipt(HOME, task, rev)
+                if receipt.exists():
+                    if fill.verified(receipt, task, edits):
+                        return rev, 0
+                    # Even an unchanged row after a timeout cannot be submitted a second time.
+                    return rev, max(last_edit, rev + 1)
             return rev, last_edit
         if changes & {'发布人', '发布状态'}:
             last_status = max(last_status, rev)
         if changes & business:
             last_edit = max(last_edit, rev)
+            if task.cells and len(edits) < 2:
+                edits.append(item['field_changes'])
     return None
 
 
@@ -240,7 +251,7 @@ def observe(state, task, rev, now):
     if state.get('observed') != version:
         for obsolete in ('hold', 'blocked'):
             state.pop(obsolete, None)
-    if (not task.route or 'coordinator' in PROFILE) and edit > pub:
+    if (not task.route or 'coordinator' in PROFILE or task.cells) and edit > pub:
         state.pop('observed', None)
         return '发布后任务或派单范围有变更，等待重新发布', None
     if task.immediate and edit > pub:
@@ -283,7 +294,7 @@ def current(cfg, task, expected):
     rev = revision(cfg, fresh)
     if (not fresh.published or fresh.publisher != cfg['publisher'] or fresh.digest != task.digest
             or fresh.immediate != task.immediate or not rev
-            or (fresh.immediate or 'coordinator' in PROFILE) and rev[1] > rev[0]
+            or (fresh.immediate or 'coordinator' in PROFILE or fresh.cells) and rev[1] > rev[0]
             or (fresh.device, fresh.agent) != (task.device, task.agent)
             or token(fresh, rev) != expected):
         raise Hold('需求或发布状态变化，等待下次核对')
@@ -486,6 +497,7 @@ class Monitor:
         self.ledger = load(self.book) if self.book.exists() else {}
         self.jobs = {}
         self.decisions = {}
+        self.fills = {}
         self.broker = (Broker(HOME / 'fleet.sqlite3', PROFILE, cfg['pins'], self.verify_remote)
                        if 'coordinator' in PROFILE else None)
         self.healthy = 0
@@ -505,6 +517,62 @@ class Monitor:
         except Hold:
             return False
         return verified_editor(self.cfg, fresh)
+
+    def complete_row(self, task, state, rev, now):
+        """Run before either local or fleet dispatch. Only the scanner can write the patch."""
+        if not task.cells or not rev or not task.title or task.for_check:
+            return False
+        pub, edit = rev
+        receipt = fill.receipt(HOME, task, pub)
+        if edit > pub:
+            state.pop('observed', None)
+            message = ('AI 补全回写待核对 · 请检查原行与变更历史后重新发布' if receipt.exists()
+                       else '发布后任务有变更 · 等待重新发布')
+            update(self.cfg, task, message)
+            return True
+        if not fill.missing(task) or state.get('sent', 0) >= pub:
+            return False
+        version = token(task, rev)
+        if self.broker and self.broker.exists(version):
+            return False
+        if state.get('fillFailed') == version:
+            update(self.cfg, task, 'AI 补全失败 · 未写业务列，请检查配置后重新发布')
+            return True
+        if state.get('observed') != version or now < state.get('first', now):
+            state.update(observed=version, first=now)
+        if now - state['first'] < SETTLE:
+            update(self.cfg, task, '等待 AI 补全 · 内容稳定 60 秒后复核')
+            return True
+        columns = PROFILE['autoFill'][task.source]
+        if version not in self.fills:
+            self.fills[version] = self.pool.submit(fill.suggest, task, columns)
+        if not self.fills[version].done():
+            update(self.cfg, task, 'AI 正在补全空白业务列')
+            return True
+        try:
+            values = self.fills.pop(version).result()
+            changes = fill.checked(task, columns, values)
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+            state['fillFailed'] = version
+            save(self.book, self.ledger)
+            update(self.cfg, task, 'AI 补全失败 · 未写业务列，请检查配置后重新发布')
+            return True
+        try:
+            fresh = current(self.cfg, task, version)
+        except Hold:
+            state.pop('observed', None)
+            return True
+        if (read_profile(PROFILE_FILE) != PROFILE or not verified_editor(self.cfg, fresh)
+                or fresh.cells != task.cells or fresh.core != task.core):
+            state.pop('observed', None)
+            return True
+        base, table = self.cfg['targets'][task.source]
+        data = json.dumps({'update_records': {task.id: changes}}, ensure_ascii=False, separators=(',', ':'))
+        fill.record_intent(receipt, task, values)
+        lark('base', '+record-batch-update', '--base-token', base, '--table-id', table, '--json', data)
+        # On the next scan require the exact row plus a single matching edit in the release history.
+        state.pop('observed', None)
+        return True
 
     def remote(self, task, state, rev, now):
         key = ref(task)
@@ -593,6 +661,8 @@ class Monitor:
                     return
                 state.update(verified=proof)
                 state.pop('denied', None)
+        if key not in self.jobs and self.complete_row(task, state, rev, now):
+            return
         if self.broker:
             self.remote(task, state, rev, now)
             return
@@ -662,10 +732,12 @@ class Monitor:
             if self.broker and not STOP.exists():
                 self.broker.retire(key)
         active = len(self.jobs)
-        if self.broker:
+        if self.fills or self.decisions:
             keep = {row.get('observed') for row in self.ledger.values()}
-            for version in self.decisions.keys() - keep:
-                self.decisions.pop(version).cancel()
+            for pending in (self.fills, self.decisions):
+                for version in pending.keys() - keep:
+                    pending.pop(version).cancel()
+        if self.broker:
             active = sum(r['stage'] in ('reserved', 'running', 'uncertain') for r in self.broker.active())
         save(self.book, self.ledger)
         if not errors:
