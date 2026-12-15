@@ -189,6 +189,27 @@ def base_fields(source):
     return SOURCE_FIELDS[source] + (ASSIGNEES if 'coordinator' in PROFILE else ())
 
 
+def field_report(read, source, base, table):
+    """Report only required column names and configured fill types, never record data or IDs."""
+    required = fields(source)
+    result = read('base', '+field-list', '--base-token', base, '--table-id', table)
+    columns = result.get('fields')
+    if (not isinstance(columns, list) or result.get('total', len(columns)) != len(columns)
+            or not all(isinstance(c, dict) and isinstance(c.get('name'), str) for c in columns)):
+        raise ValueError(f'{source} 表字段清单不完整，请核对表格权限和字段。')
+    lookup = {c['name']: c for c in columns}
+    if len(lookup) != len(columns):
+        raise ValueError(f'{source} 表字段重名，无法唯一识别。')
+    issues = [f'缺少列 {name}' for name in required if name not in lookup]
+    enabled = {}
+    for name, rule in PROFILE.get('autoFill', {}).get(source, {}).items():
+        if name in lookup:
+            enabled[name] = lookup[name].get('type')
+            if problem := fill.field_problem(name, rule, lookup[name]):
+                issues.append(problem)
+    return dict(ok=not issues, total=len(columns), required=len(required), autoFill=enabled, problems=issues)
+
+
 def token(task, rev):
     raw = json.dumps([task.source, task.id, task.publisher, task.stamp, task.digest, rev])
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -290,6 +311,11 @@ def fetch(read=lark, *, targets=None):
         raise ValueError('无法识别的飞书任务来源。')
     items = []
     for source, (base, table) in targets.items():
+        if source in PROFILE.get('autoFill', {}):
+            # The scanner reuses fetch for the final re-read before sending a generated patch.
+            report = field_report(read, source, base, table)
+            if not report['ok']:
+                raise ValueError(f'{source} 表补全配置不匹配。' + '、'.join(report['problems']))
         for id_, rec in rows(read, base, table, fields(source)):
             task = task_from_record(source, id_, rec)
             if task is not None:
@@ -302,6 +328,7 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--all', action='store_true', help='也列出在途、已处理及待确认项')
     scope.add_argument('--record', help='仅预览指定记录 ID，可查看草稿')
+    scope.add_argument('--check-fields', action='store_true', help='仅读取字段定义，核对必需列与补全配置')
     parser.add_argument('--ai', action='store_true',
                         help='配合 --record，将该条未派单任务的标题、模块、说明与映射交给 Codex 推荐范围')
     parser.add_argument('--decision', action='store_true', help='配合 --record 按 taskPolicy 预览处理建议，可能请求模型')
@@ -316,6 +343,17 @@ def main():
         parser.error('--fill 需要 autoFill 和 --record 记录 ID。')
     if args.record is not None and not RECORD_ID.fullmatch(args.record):
         parser.error('--record 需要有效的记录 ID。')
+    if args.check_fields:
+        reports = {source: field_report(lark, source, *pair) for source, pair in resolve_targets().items()}
+        if args.json:
+            print(json.dumps(reports, ensure_ascii=False, indent=2))
+        else:
+            for source, report in reports.items():
+                print(f"{source} · 共 {report['total']} 列 · 需要 {report['required']} 列 · "
+                      + ('字段匹配' if report['ok'] else '、'.join(report['problems'])))
+        if not all(report['ok'] for report in reports.values()):
+            raise SystemExit(1)
+        return
     items = fetch()
     if args.record:
         selected = [item for item in items if item.id == args.record]
