@@ -4,18 +4,19 @@
 
 ## 验收记录
 
-本轮实现、设计与回归清单见 [OpenSpec 归档](openspec/changes/archive/2026-12-15-deliver-bridge-roadmap/tasks.md)。[主规范索引](AGENTS.md#主规范索引)列出各项能力及对应的需求和场景。
+实现与回归清单见[路线图交付](openspec/changes/archive/2026-12-15-deliver-bridge-roadmap/tasks.md)和[已有表格兼容性验证](openspec/changes/archive/2026-12-16-verify-existing-tables/tasks.md)。[主规范索引](AGENTS.md#主规范索引)列出各项能力及对应的需求和场景。
 
 | 能力 | 已交付与实测 | 可复现证据 |
 | --- | --- | --- |
 | 自动扫描映射 | 扫描目录与子模块，确认业务选项到组件的映射 | [已合并的 PR #3](https://github.com/Embracex1998/feishu-codex-bridge/pull/3) · [映射测试](scripts/test_mapped_sessions.py) |
 | 只填主项，补全九列 | 模拟表上验证空列补全、保留人工内容、并发变更、超时恢复和单次派单 | [十列配置](examples/auto-fill.json) · [补全测试](scripts/test_bridge_autofill.py) |
+| 已有项目开启补全 | 只读检查列名、文本与单选类型，原有发布继续显示原会话和 Git 进度 | [表头测试](scripts/test_bridge_fields.py) · [旧回执与重启](scripts/test_bridge_delivery.py) |
 | 任务分配 | 相同文案在建议模式下只评审，开启项目授权后在独立工作树改字并校验 | [策略测试](scripts/test_bridge_policy.py) · [派单测试](scripts/test_dispatch_worker.py) |
 | 设备指派 | 两个隔离执行端、SQLite 持久化、HTTP 与 HTTPS 回环，验证竞争、撤回、失联和重启 | [领取与认证](scripts/test_bridge_fleet.py) · [端到端场景](scripts/test_bridge_delivery.py) |
 | 原生与 ACP | Windows 使用真实 Codex 和 OpenCode 2.0.24，在同一张模拟表派发评审。独立覆盖权限拒绝、取消、会话恢复 | [真实客户端联调](scripts/test_native_local.py) · [OpenCode 测试](scripts/test_opencode_local.py) |
 | macOS 运行 | Windows 与 macOS 15 Intel 持续执行离线回归，覆盖单实例、模拟唤醒和临时登录项。真实 Git 提交、推送、合并仅在临时本地仓库完成 | [平台测试](scripts/test_bridge_platform.py) · [双平台 CI](https://github.com/Embracex1998/feishu-codex-bridge/actions/workflows/tests.yml) |
 
-**验证边界**　本次全部飞书数据和模型回复均为合成内容。双设备通过隔离执行端模拟。未使用线上飞书、云端模型、物理 Windows 与 Mac 混合组网，也未验证真实 Mac 桌面登录及硬件休眠。下列目标保留为后续实机复核清单。
+**验证边界**　仓库的自动化测试使用模拟飞书、合成任务和预设模型回复。双设备通过隔离执行端模拟。接入现有项目时可先[只读检查表头](docs/AI补全与任务分配.md)，这一步无法验证线上按钮、工作流和回写权限。云端模型、物理 Windows 与 Mac 混合组网、真实 Mac 桌面登录及硬件休眠仍需实机复核。
 
 ## 发布后补全原行
 
