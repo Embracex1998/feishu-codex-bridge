@@ -5,7 +5,12 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
 from threading import Event
+import time
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -267,3 +272,56 @@ class Delivery(SimulatedSource):
         self.work(self.worker(A))
         self.assertEqual(len(LocalCodex.calls), 1)
         self.assertIn('开发机 A · Codex', self.row('recMove')['Codex 执行状态'])
+
+    def test_worker_commands_in_isolated_checkout_without_feishu_configuration(self):
+        self.start_server()
+        self.publish('recCLI', '隔离命令行评审', **{'指定电脑': B, '指定 Agent': REVIEWER})
+        self.scan()
+        self.scan()
+        checkout = self.home / 'cli'
+        scripts = checkout / 'scripts'
+        scripts.mkdir(parents=True)
+        for module in Path(__file__).resolve().parent.glob('*.py'):
+            if not module.name.startswith('test_'):
+                shutil.copyfile(module, scripts / module.name)
+        opts = dict(client_options(self.home, B, self.port), agents={REVIEWER: ['review']})
+        profile = dict(project=str(self.home), worker=opts, stateFolder='IsolatedBridge',
+                       gitProgress=self.profile['gitProgress'])
+        (checkout / 'bridge.local.json').write_text(json.dumps(profile), encoding='utf-8')
+        env = dict(os.environ, LOCALAPPDATA=str(checkout), HOME=str(checkout), USERPROFILE=str(checkout))
+
+        def command(script, *args):
+            result = subprocess.run([sys.executable, '-B', '-X', 'utf8', scripts / script, *args],
+                                    cwd=checkout, env=env, capture_output=True, encoding='utf-8', timeout=25)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        binary, *args = argv('normal')
+        command('bridge_agents.py', 'register', REVIEWER, binary, *('--arg=' + arg for arg in args),
+                '--mode', 'plan', '--isolated-read-only')
+        command('bridge_agents.py', 'check', REVIEWER)
+        command('bridge_agents.py', 'enable', REVIEWER)
+        command('bridge_worker.py', 'configure', '--repos', str(self.home), '--index', self.cfg['pins']['index'])
+        self.assertIn(REVIEWER, command('bridge_worker.py', 'check'))
+        runner = subprocess.Popen([sys.executable, '-B', '-X', 'utf8', scripts / 'bridge_worker.py', 'run'],
+                                  cwd=checkout, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline and runner.poll() is None:
+                if self.monitor.broker.active()[0]['stage'] == 'done':
+                    break
+                time.sleep(0.1)
+            self.assertIn('运行中', command('bridge_worker.py', 'status'))
+        finally:
+            try:
+                command('bridge_worker.py', 'stop')
+                _, stderr = runner.communicate(timeout=15)
+            finally:
+                if runner.poll() is None:
+                    runner.terminate()
+                    runner.communicate(timeout=10)
+        self.assertEqual(runner.returncode, 0, stderr.decode(errors='replace'))
+        self.scan()
+        self.assertIn('评审结束', self.row('recCLI')['Codex 执行状态'])
+        version = self.monitor.broker.active()[0]['version']
+        self.assertIn('已检查 plan', command('bridge_worker.py', 'summary', version))
+        self.assertIn('未运行', command('bridge_worker.py', 'status'))

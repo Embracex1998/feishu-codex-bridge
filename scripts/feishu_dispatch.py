@@ -746,8 +746,11 @@ class Monitor:
         save(self.book, self.ledger)
         if not errors:
             self.healthy += 1
-        return dict(valid=len(items), published=count, errors=errors, git_errors=self.progress_errors, active=active,
-                    successful_scans=self.healthy)
+        metrics = dict(valid=len(items), published=count, errors=errors, git_errors=self.progress_errors, active=active,
+                       successful_scans=self.healthy)
+        if self.broker:
+            metrics['devices'] = self.broker.devices_status()
+        return metrics
 
 
 def run(cfg):

@@ -32,6 +32,9 @@ def tool(name, *, platform=None):
             binary = Path(wrapper).parent / 'node_modules' / '@larksuite' / 'cli' / 'bin' / 'lark-cli.exe'
             if binary.is_file():
                 return str(binary)
+            if Path(wrapper).suffix.lower() in ('.cmd', '.bat', '.ps1'):
+                # A Windows command wrapper may reinterpret generated cell text as shell syntax.
+                return None
         return wrapper
     if platform != 'darwin':
         return shutil.which(name)

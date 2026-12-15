@@ -27,7 +27,8 @@ RESULTS = {'review': '评审结束 · 等待负责人决定', 'execute': '本轮
            'blocked': '阻塞 · 保留工作树，请在执行端核对后重新发布',
            'handoff': '待交接 · 请在执行端核对摘要并决定是否新建会话',
            'cancelled': '已中断 · 保留工作树，待核对', 'denied': '已拒绝额外权限 · 请核对原会话',
-           'failed': '本轮未完成 · 请在执行端核对', 'stopped': '已确认原执行停止 · 请核对交接后重新发布'}
+           'failed': '本轮未完成 · 请在执行端核对', 'stopped': '已确认原执行停止 · 请核对交接后重新发布',
+           'unchanged': '相同内容已处理 · 请核对原会话'}
 GIT_STATES = ('已合并', '本地已合并，远端待核对', '已推送，合并待核对', '已推送',
               '已提交，远端待核对', '本地已提交')
 BUSY = "stage IN ('reserved','running','uncertain')"
@@ -95,6 +96,18 @@ class Broker:
             return live
         return None
 
+    def devices_status(self):
+        result = {}
+        with self.transaction() as db:
+            active = dict(db.execute("SELECT owner,count(*) FROM jobs WHERE " + BUSY + " GROUP BY owner"))
+            for name, spec in self.devices.items():
+                online = self.connected(name)
+                busy = active.get(name, 0)
+                free = min(online['free'], max(0, spec['slots'] - busy)) if online else 0
+                actual = {k: sorted(v) for k, v in online['agents'].items() if v} if online else {}
+                result[name] = dict(online=bool(online), busy=busy, free=free, agents=actual)
+        return result
+
     def heartbeat(self, device, offered, free):
         spec = self.devices[device]
         if type(free) is not int or not 0 <= free <= 10:
@@ -135,6 +148,20 @@ class Broker:
             db.execute("""INSERT INTO jobs(version,ref,pub,payload,scope,mode,acceptance,device,agent)
                           VALUES(?,?,?,?,?,?,?,?,?)""",
                        (version, ref(task), pub, data, self.contract, decision.mode, task.for_check, task.device, task.agent))
+            self.skip_duplicate(db, ref(task))
+
+    def skip_duplicate(self, db, key):
+        """Also cover a second button click while the first turn is still in flight."""
+        row = db.execute("SELECT * FROM jobs WHERE ref=? AND current=1 AND stage='waiting'", (key,)).fetchone()
+        if not row:
+            return
+        previous = self.previous(db, row)
+        if (not previous or previous['stage'] != 'done' or previous['outcome'] != previous['mode']
+                or any(row[k] != previous[k] for k in ('device', 'agent'))
+                or payload(row)['task']['digest'] != payload(previous)['task']['digest']):
+            return
+        db.execute("""UPDATE jobs SET stage='duplicate',outcome='unchanged',owner=?,actor=?,thread=?
+                      WHERE version=?""", (previous['owner'], previous['actor'], previous['thread'], row['version']))
 
     def previous(self, db, row):
         return db.execute("""SELECT * FROM jobs WHERE ref=? AND pub<? AND stage IN ('running','uncertain','done')
@@ -231,6 +258,8 @@ class Broker:
             stage = 'uncertain' if outcome == 'unknown' else 'done'
             db.execute('UPDATE jobs SET stage=?,outcome=?,thread=?,pulse=? WHERE version=?',
                        (stage, outcome, thread, self.clock(), version))
+            if outcome == row['mode']:
+                self.skip_duplicate(db, row['ref'])
         return {}
 
     def reports(self, device, after=0):
@@ -304,7 +333,7 @@ class Broker:
                     phase = '已预约 · 开工前复核'
                 elif stage == 'uncertain':
                     phase = '结果不明 · 待核对原会话，禁止重复领取'
-                elif stage == 'done':
+                elif stage in ('done', 'duplicate'):
                     phase = row['git'] or RESULTS[row['outcome']]
                 else:
                     phase = PHASES[row['phase']]

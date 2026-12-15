@@ -175,6 +175,24 @@ class DispatchFleet(unittest.TestCase):
         self.assertEqual(self.broker.claim(B)['version'], new)
         self.assertRaises(Refused, self.broker.finish, A, **proof(other), outcome='review', thread=str(uuid4()))
 
+    def test_unchanged_republication_during_and_after_success(self):
+        self.submit()
+        self.heartbeat(A)
+        job = self.broker.claim(A)
+        self.start(A, job)
+        same = self.submit(replace(self.task, stamp='new stamp'), 13)
+        self.assertFalse(self.broker.claim(A))
+        tid = str(uuid4())
+        self.broker.finish(A, **proof(job), outcome='review', thread=tid)
+        self.assertEqual(self.broker.status(same)[1], tid)
+        self.assertIn('相同内容已处理', self.broker.status(same)[0])
+        self.assertFalse(self.broker.claim(A))
+        another = self.submit(replace(self.task, stamp='newer stamp'), 14)
+        self.assertIn('相同内容已处理', self.broker.status(another)[0])
+        self.assertFalse(self.broker.claim(A))
+        changed = self.submit(replace(self.task, digest='2' * 64), 16)
+        self.assertEqual(self.broker.claim(A)['version'], changed)
+
     def test_clock_rollback_and_late_known_result(self):
         v = self.submit()
         self.heartbeat(A)
@@ -260,6 +278,16 @@ class DispatchFleet(unittest.TestCase):
         self.heartbeat(A)
         self.assertFalse(self.broker.claim(A))
         self.assertTrue(self.broker.claim(B))
+
+    def test_scanner_device_snapshot_shows_effective_grants_without_tokens(self):
+        self.submit()
+        self.heartbeat(A, {CODEX: ['review'], '未授权': ['execute']})
+        self.broker.claim(A)
+        before = self.broker.devices_status()
+        self.assertEqual(before[A], dict(online=True, busy=1, free=1, agents={CODEX: ['review']}))
+        self.assertEqual(before[B], dict(online=False, busy=0, free=0, agents={}))
+        self.now += ONLINE
+        self.assertEqual(self.broker.devices_status()[A], dict(online=False, busy=1, free=0, agents={}))
 
     def test_loopback_uses_real_transport_and_mismatched_credentials_fail(self):
         self.submit(replace(self.task, device=B))

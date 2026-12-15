@@ -114,7 +114,7 @@ if (-not $lark) {
     $lark = Get-FeishuBridgeExecutable 'lark-cli.cmd'
     if ($lark) {
         $native = Join-Path (Split-Path -Path $lark -Parent) 'node_modules\@larksuite\cli\bin\lark-cli.exe'
-        if (Test-Path -LiteralPath $native -PathType Leaf) { $lark = $native }
+        $lark = if (Test-Path -LiteralPath $native -PathType Leaf) { $native }
     }
 }
 if (($needsCodex -and -not $codex) -or -not $git -or -not $lark -or -not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {

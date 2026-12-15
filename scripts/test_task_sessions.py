@@ -265,6 +265,9 @@ class FeishuRouting(unittest.TestCase):
         binary.touch()
         with patch('bridge_platform.shutil.which', side_effect=[None, str(root / 'lark-cli.cmd')]):
             self.assertEqual(cli_path(), str(binary))
+        with patch('bridge_platform.shutil.which', side_effect=[None, str(root / 'other/lark-cli.cmd')]):
+            with self.assertRaises(RuntimeError):
+                cli_path()
         with patch('feishu_tasks.cli_path', return_value='local.exe'), \
                 patch('feishu_tasks.subprocess.CREATE_NO_WINDOW', 1234, create=True), \
                 patch('feishu_tasks.subprocess.run') as run:
