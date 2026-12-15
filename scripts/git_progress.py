@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import bridge_sessions as sessions
 from bridge_config import COMPONENTS, PREFIX, REPOS
+from bridge_platform import require_tool
 
 LABELS = ({**{name: spec['name'] for name, spec in COMPONENTS.items()}, 'index': '索引'}
           if COMPONENTS else {'desktop': '客户端', 'server': '服务端', 'index': '索引'})
@@ -21,7 +22,7 @@ SHA = re.compile('[0-9a-f]{40}')
 def git(repo, *args):
     """Only query existing objects, refs and the configured remote. Never fetch or change refs."""
     try:
-        p = subprocess.run(['git', '--no-replace-objects', '-C', str(repo), *args],
+        p = subprocess.run([require_tool('git'), '--no-replace-objects', '-C', str(repo), *args],
                            capture_output=True, encoding='utf-8', errors='replace', timeout=12,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                            env=dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0',

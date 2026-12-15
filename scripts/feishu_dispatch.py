@@ -12,7 +12,6 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -495,6 +494,7 @@ class Monitor:
         self.broker = (Broker(HOME / 'fleet.sqlite3', PROFILE, cfg['pins'], self.verify_remote)
                        if 'coordinator' in PROFILE else None)
         self.healthy = 0
+        self.last_scan = None
         for state in self.ledger.values():
             state.pop('observed', None)  # restart always observes a full quiet period
             if version := state.pop('pending', None):
@@ -699,6 +699,16 @@ class Monitor:
 
     def cycle(self):
         self.finish()
+        now = time.time()
+        if self.last_scan is not None and not 0 <= now - self.last_scan <= 2 * INTERVAL:
+            # After a clock jump, suspend or slow scan, require a fresh stable observation.
+            for state in self.ledger.values():
+                state.pop('observed', None)
+            for pending in (self.decisions, self.fills):
+                for future in pending.values():
+                    future.cancel()
+                pending.clear()
+        self.last_scan = now
         self.progress.reset()
         self.progress_errors = 0
         if identity() != self.cfg['publisher']:
@@ -746,11 +756,12 @@ def run(cfg):
     with exclusive():
         STOP.unlink(missing_ok=True)
         report = dict(pid=os.getpid(), started=stamp(), state='启动中', interval=INTERVAL,
+                      instance=bridge_platform.instance('scanner', HOME, cfg['project']),
                       settle=SETTLE, successful_scans=0)
         save(STATUS, report)
         try:
             repos, pins = sessions.baseline(Path(cfg['repos']), cfg['pins']['index'])
-            if pins != cfg['pins'] or 'coordinator' not in PROFILE and not shutil.which('codex.exe'):
+            if pins != cfg['pins'] or 'coordinator' not in PROFILE and not bridge_platform.tool('codex'):
                 raise RuntimeError('发布仓库固定版本或 Codex 环境不匹配')
             pool = ThreadPoolExecutor(max_workers=sessions.MAX_TASKS + 1)
             monitor = Monitor(cfg, repos, pool)

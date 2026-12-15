@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import queue
-import shutil
 import subprocess
 import threading
 from time import monotonic
 import uuid
+
+from bridge_platform import require_tool
 
 
 def app_server_environment():
@@ -33,9 +34,7 @@ class Codex:
         self.cancel = None
 
     def __enter__(self):
-        exe = shutil.which('codex.exe') or shutil.which('codex')
-        if not exe:
-            raise RuntimeError('找不到 Codex 命令行。')
+        exe = require_tool('codex')
         self.proc = subprocess.Popen([exe, 'app-server', '--listen', 'stdio://'], cwd=self.cwd,
                                      env=app_server_environment(),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

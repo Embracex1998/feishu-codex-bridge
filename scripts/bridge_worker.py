@@ -18,7 +18,7 @@ from bridge_codex import Codex
 from bridge_config import (HOME, MAPPING, PREFIX, PROFILE, PROFILE_FILE, REPOS, check_binding,
                            mapping_binding, read_profile, require_profile)
 from bridge_devices import CODEX, DIGEST, contract
-from bridge_platform import exclusive, running
+from bridge_platform import exclusive, instance, running
 from bridge_policy import Decision
 import bridge_sessions as sessions
 from bridge_transport import Client, Refused
@@ -300,7 +300,8 @@ def run():
     with exclusive(LOCK):
         cfg, repos = check()
         STOP.unlink(missing_ok=True)
-        report = dict(pid=os.getpid(), started=dispatch.stamp(), state='启动中')
+        report = dict(pid=os.getpid(), started=dispatch.stamp(), state='启动中',
+                      instance=instance('worker', HOME, cfg['project']))
         dispatch.save(STATUS, report)
         try:
             with ThreadPoolExecutor(max_workers=PROFILE['worker']['slots'] + 1) as pool:

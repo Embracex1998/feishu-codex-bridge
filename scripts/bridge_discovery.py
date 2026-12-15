@@ -8,6 +8,7 @@ import re
 import subprocess
 
 from bridge_schema import component_segment, mapping_text
+from bridge_platform import require_tool
 
 
 SKIP = {
@@ -56,7 +57,7 @@ def gitlinks(root):
         return set()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
     result = subprocess.run(
-        ['git', '--git-dir=.git', '--work-tree=.', '-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z'],
+        [require_tool('git'), '--git-dir=.git', '--work-tree=.', '-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z'],
         cwd=root, capture_output=True, timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         env=dict(env, GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0'))
     if result.returncode:

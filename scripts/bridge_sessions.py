@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -19,6 +19,7 @@ from uuid import UUID
 from bridge_config import (COMPONENTS, DOCUMENTS, MAPPING, PREFIX, PROFILE, REPOS, ROLES,
                            check_binding, mapping_binding, require_profile)
 from bridge_codex import Codex
+from bridge_platform import require_tool
 from bridge_review import review_context
 from feishu_tasks import RECORD_ID, ROUTES, fetch as fetch_records
 
@@ -40,7 +41,14 @@ def manual_guard(args):
     dispatch.HOME.mkdir(parents=True, exist_ok=True)
     if dispatch.running():
         raise RuntimeError('扫描器正在接单，请先停止接单并等待现有会话完成。')
-    with dispatch.exclusive():
+    with ExitStack() as stack:
+        stack.enter_context(dispatch.exclusive())
+        if 'worker' in PROFILE:
+            from bridge_worker import LOCK, running, exclusive
+            LOCK.parent.mkdir(parents=True, exist_ok=True)
+            if running(LOCK):
+                raise RuntimeError('执行端正在接单，请先停止接单。')
+            stack.enter_context(exclusive(LOCK))
         yield
 
 
@@ -66,7 +74,7 @@ def fetch():
 def git(directory, *args):
     # Avoid downloading weights or LFS release assets during a checkout.
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_LFS_SKIP_SMUDGE='1', GIT_NO_LAZY_FETCH='1')
-    result = subprocess.run(['git', '-C', str(directory), *args], capture_output=True,
+    result = subprocess.run([require_tool('git'), '-C', str(directory), *args], capture_output=True,
                             env=env, encoding='utf-8', errors='replace', timeout=180,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if result.returncode:

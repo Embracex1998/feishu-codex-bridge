@@ -6,9 +6,7 @@ import argparse
 from dataclasses import asdict, dataclass, field as data_field
 import hashlib
 import json
-from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from typing import Callable
@@ -18,6 +16,7 @@ from bridge_suggest import task_suggestion
 from bridge_policy import decide
 from bridge_devices import alias
 import bridge_autofill as fill
+from bridge_platform import require_tool
 
 ASSIGN = 'Codex 派单'
 ACCEPT = '提交验收'
@@ -92,15 +91,7 @@ class Task:
 
 
 def cli_path() -> str:
-    """Prefer the native binary over the npm cmd wrapper for unattended calls."""
-    binary = shutil.which('lark-cli.exe')
-    if binary:
-        return binary
-    wrapper = shutil.which('lark-cli')
-    if not wrapper:
-        raise RuntimeError('找不到 lark-cli，请检查飞书命令行环境。')
-    binary = Path(wrapper).parent / 'node_modules' / '@larksuite' / 'cli' / 'bin' / 'lark-cli.exe'
-    return str(binary) if binary.is_file() else wrapper
+    return require_tool('lark-cli')
 
 
 def lark(*args):

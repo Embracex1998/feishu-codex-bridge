@@ -105,7 +105,9 @@ if ($Action -in @('Status', 'Stop')) {
 
 if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw "请先配置 $configPath" }
 $pythonw = Join-Path (Split-Path -Path $python -Parent) 'pythonw.exe'
-$codex = Get-FeishuBridgeCodex
+$needsCodex = -not $settings.PSObject.Properties['coordinator'] -or
+              $settings.PSObject.Properties['autoFill'] -or $settings.PSObject.Properties['taskPolicy']
+$codex = if ($needsCodex) { Get-FeishuBridgeCodex }
 $git = Get-FeishuBridgeExecutable 'git.exe'
 $lark = Get-FeishuBridgeExecutable 'lark-cli.exe'
 if (-not $lark) {
@@ -115,7 +117,7 @@ if (-not $lark) {
         if (Test-Path -LiteralPath $native -PathType Leaf) { $lark = $native }
     }
 }
-if (-not $codex -or -not $git -or -not $lark -or -not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
+if (($needsCodex -and -not $codex) -or -not $git -or -not $lark -or -not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
     throw '当前用户的 Codex、Git、飞书 CLI 或 pythonw.exe 不可用。'
 }
 
@@ -151,7 +153,7 @@ try {
     foreach ($variable in $inherited) {
         [Environment]::SetEnvironmentVariable($variable.Name, $null, 'Process')
     }
-    $directories = @($codex, $git, $lark, $python) | ForEach-Object { Split-Path -Path $_ -Parent }
+    $directories = @($codex, $git, $lark, $python) | Where-Object { $_ } | ForEach-Object { Split-Path -Path $_ -Parent }
     $env:Path = ($directories -join ';') + ';' + $originalPath
     $arguments = '-B -X utf8 "{0}" run' -f $runner
     $worker = Start-Process -FilePath $pythonw -ArgumentList $arguments -WorkingDirectory $project -WindowStyle Hidden -PassThru

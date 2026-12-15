@@ -6,13 +6,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from bridge_acp import ACP, AuthenticationRequired, identifier
 from bridge_codex import Codex
 from bridge_config import HOME
 from bridge_devices import CODEX, alias
+from bridge_platform import tool
 from bridge_schema import unique_keys
 
 
@@ -50,7 +50,7 @@ def launch_spec(spec):
 
 
 def native_available():
-    return bool(shutil.which('codex.exe') or shutil.which('codex'))
+    return bool(tool('codex'))
 
 
 class Registry:

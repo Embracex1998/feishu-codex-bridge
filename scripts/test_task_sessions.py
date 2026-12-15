@@ -255,14 +255,15 @@ class FeishuRouting(unittest.TestCase):
                 self.fail('Timeout should stop this request')
 
     def test_native_cli_preferred_and_hidden(self):
-        with patch('feishu_tasks.shutil.which', return_value='native.exe') as which:
+        self.enterContext(patch('bridge_platform.sys.platform', 'win32'))
+        with patch('bridge_platform.shutil.which', return_value='native.exe') as which:
             self.assertEqual(cli_path(), 'native.exe')
             which.assert_called_once_with('lark-cli.exe')
         root = Path(self.enterContext(TemporaryDirectory(prefix='bridge-cli-path-')))
         binary = root / 'node_modules' / '@larksuite' / 'cli' / 'bin' / 'lark-cli.exe'
         binary.parent.mkdir(parents=True)
         binary.touch()
-        with patch('feishu_tasks.shutil.which', side_effect=[None, str(root / 'lark-cli.cmd')]):
+        with patch('bridge_platform.shutil.which', side_effect=[None, str(root / 'lark-cli.cmd')]):
             self.assertEqual(cli_path(), str(binary))
         with patch('feishu_tasks.cli_path', return_value='local.exe'), \
                 patch('feishu_tasks.subprocess.CREATE_NO_WINDOW', 1234, create=True), \
