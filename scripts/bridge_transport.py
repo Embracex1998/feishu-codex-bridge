@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Bounded request/response transport. Clients never accept redirects or use a proxy."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import hmac
 import http.client
@@ -69,12 +69,13 @@ class Client:
             body = encode(dict(device=self.device, contract=self.contract, action=action, params=params))
             conn.request('POST', PATH, body, {'Content-Type': 'application/json',
                                               'Authorization': 'Bearer ' + self.token})
-            result = conn.getresponse()
-            if result.status in (400, 403, 409):
-                raise Refused('设备授权、项目版本或领取凭据不匹配。')
-            if result.status != 200:
-                raise OSError('协调端暂时不可用。')
-            return decode(result.read(LIMIT + 1))
+            # When the server closes after a request, the response owns its detached socket.
+            with closing(conn.getresponse()) as result:
+                if result.status in (400, 403, 409):
+                    raise Refused('设备授权、项目版本或领取凭据不匹配。')
+                if result.status != 200:
+                    raise OSError('协调端暂时不可用。')
+                return decode(result.read(LIMIT + 1))
         except http.client.HTTPException as err:
             raise OSError('协调端通信中断。') from err
         finally:
