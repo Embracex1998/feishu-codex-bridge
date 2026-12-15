@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Machine-local inputs. The coordinator, baseline and bridge may be three different roots."""
 import json
-import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
 from bridge_schema import mapping_binding, string_list, unique_keys, validate_mapping
+from bridge_policy import validate_policy
+from bridge_devices import validate_devices
+import bridge_autofill
+from bridge_platform import state_home
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILE = ROOT / 'bridge.local.json'
@@ -19,6 +22,12 @@ def roles(data):
     if 'mapping' not in data:
         return DEFAULT_ROLES
     return ('index', *sorted(data['mapping']['components']))
+
+
+def routes(data):
+    if 'mapping' not in data:
+        return DEFAULT_ROUTES
+    return {'仅设计': (), **{label: tuple(names) for label, names in data['mapping']['routes'].items()}}
 
 
 def relative_path(value, *, pattern=False):
@@ -91,8 +100,16 @@ def validate_profile(data):
     project = Path(data['project'])
     if not project.is_absolute() or project.resolve() == ROOT:
         raise ValueError('project 应为独立的 Codex 业务项目绝对路径。')
-    validate_targets(data.get('targets'))
+    validate_devices(data)
+    if 'worker' not in data or 'coordinator' in data or 'targets' in data:
+        validate_targets(data.get('targets'))
     validate_customization(data)
+    if 'autoFill' in data:
+        if 'worker' in data and 'coordinator' not in data:
+            raise ValueError('请只在协调端配置 autoFill。')
+        bridge_autofill.validate(data['autoFill'])
+    if 'taskPolicy' in data:
+        validate_policy(data['taskPolicy'], routes(data))
     progress = data.get('gitProgress', {})
     if not isinstance(progress, dict) or not isinstance(progress.get('links', False), bool):
         raise ValueError('gitProgress 配置无效。')
@@ -126,13 +143,12 @@ PROFILE = read_profile(PROFILE_FILE) if PROFILE_FILE.is_file() else {}
 MAPPING = PROFILE.get('mapping', {})
 COMPONENTS = MAPPING.get('components', {})
 ROLES = roles(PROFILE)
-ROUTES = ({'仅设计': (), **{label: tuple(names) for label, names in MAPPING['routes'].items()}}
-          if MAPPING else DEFAULT_ROUTES)
+ROUTES = routes(PROFILE)
 PREFIX = PROFILE.get('worktreePrefix', 'bridge')
 DOCUMENTS = PROFILE.get('documents', ['AGENTS.md', 'README.md'])
 REPOS = ({'index': '.', **{key: spec['path'] for key, spec in COMPONENTS.items()}} if MAPPING else
          {role: PROFILE.get('repositories', {}).get(role, role) for role in ROLES})
-HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / PROFILE.get('stateFolder', 'FeishuCodexBridge')
+HOME = state_home(PROFILE.get('stateFolder', 'FeishuCodexBridge'))
 
 
 def require_profile():
@@ -145,8 +161,10 @@ def require_profile():
 
 def check_binding(cfg):
     profile = require_profile()
-    if (Path(cfg['project']).resolve() != Path(profile['project']).resolve()
+    if ('worker' in profile and 'coordinator' not in profile
+            or Path(cfg['project']).resolve() != Path(profile['project']).resolve()
             or cfg.get('mappingBinding') != mapping_binding(profile.get('mapping'))
             or cfg.get('worktreePrefix', PREFIX) != PREFIX or cfg.get('repositories', REPOS) != REPOS
-            or cfg['targets'] != profile['targets']):
+            or cfg.get('coordinator') != profile.get('coordinator', {}).get('projectId')
+            or not profile.get('targets') or cfg['targets'] != profile['targets']):
         raise RuntimeError('业务项目、派单映射或飞书来源与初始化记录不一致，拒绝复用派单历史。')

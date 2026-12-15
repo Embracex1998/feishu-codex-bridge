@@ -165,6 +165,33 @@ class MappingCommands(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), original)
         self.assertFalse(list(self.root.glob('*.backup')))
 
+    def test_worker_binding_protects_scope_and_identity_without_feishu(self):
+        mapping = self.scan()
+        self.base.pop('targets')
+        worker = dict(projectId='example', device='开发机 B', url='http://127.0.0.1:8765',
+                      tokenFile=str(self.root / 'b.token'), slots=1, agents={'Codex': ['review']})
+        old = deepcopy(mapping)
+        old['components']['web']['keywords'] = ['旧名称']
+        original = self.save_profile(mapping=old, worker=worker)
+        saved = dict(self.base, mappingBinding=mapping_binding(old), device=worker['device'],
+                     projectId=worker['projectId'])
+        binding = self.state / 'worker-state' / 'executor.json'
+        binding.parent.mkdir()
+        changed = deepcopy(mapping)
+        changed['routes']['前端开发'] = ['api']
+        for mismatch in (dict(saved, mappingBinding=mapping_binding(changed)), dict(saved, device='A'),
+                         dict(saved, projectId='elsewhere'), dict(saved, project=str(self.root))):
+            binding.write_text(json.dumps(mismatch), encoding='utf-8')
+            self.assertRaisesRegex(ValueError, '绑定', self.command, 'confirm', self.draft)
+            self.assertEqual(self.profile.read_bytes(), original)
+            self.assertFalse(list(self.root.glob('*.backup')))
+        binding.write_text(json.dumps(saved), encoding='utf-8')
+        self.command('confirm', self.draft)
+        current = config.read_profile(self.profile)
+        self.assertEqual(current['mapping'], mapping)
+        self.assertNotIn('targets', current)
+        self.assertEqual(current['worker'], worker)
+
     def test_keyword_edits_keep_pinned_scope_and_permissions(self):
         mapping = self.scan()
         old = deepcopy(mapping)
@@ -190,6 +217,19 @@ class MappingCommands(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), b'concurrent change')
         backup, = self.root.glob('*.backup')
         self.assertEqual(backup.read_bytes(), original)
+        self.assertFalse(list(self.root.glob('*.tmp')))
+
+    def test_binding_created_during_confirmation_stops_profile_update(self):
+        self.scan()
+        original = self.save_profile()
+
+        def bind_previous_project(*args, **kwargs):
+            (self.state / 'config.json').write_text(json.dumps(self.base), encoding='utf-8')
+            return NamedTemporaryFile(*args, **kwargs)
+
+        with patch.object(cli, 'NamedTemporaryFile', bind_previous_project):
+            self.assertRaisesRegex(ValueError, '绑定', self.command, 'confirm', self.draft)
+        self.assertEqual(self.profile.read_bytes(), original)
         self.assertFalse(list(self.root.glob('*.tmp')))
 
 

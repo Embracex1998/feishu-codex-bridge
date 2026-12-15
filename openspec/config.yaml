@@ -1,0 +1,21 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  All artifacts must be written in zh-CN.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  参考根目录 AGENTS.md 和 ROADMAP.md。区分桥接仓库的维护权限与飞书任务的实施权限。
+  复现优先使用隔离的合成任务。公开资料和提交禁止携带账号、凭据、真实表标识、日志或本机路径。
+skillsScope: project
+rules:
+  specs:
+    - 为受影响的权限边界、离线行为和失败恢复写可复现场景。
+  tasks:
+    - 将用户可见行为与验证步骤配对，记录可复用的经验。
+operations:
+  apply:
+    guidance:
+      - 每次修复补充防回归测试，稳定的约定更新 AGENTS.md 人工维护区。
+  archive:
+    guidance:
+      - 同步主规范后刷新 AGENTS.md 索引，复核 ROADMAP 和实际验证范围。

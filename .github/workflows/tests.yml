@@ -1,12 +1,32 @@
-name: Windows tests
+name: Bridge checks
 on:
   push:
   pull_request:
 permissions:
   contents: read
 jobs:
+  guidance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPENSPEC_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npx --yes @fission-ai/openspec@2.4.1 validate --all --strict --no-interactive
+      - run: npx --yes @fission-ai/openspec@2.4.1 validate --archived --strict --no-interactive
+      - run: python3 -B -X utf8 scripts/maintain_agents.py --check
   tests:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +45,7 @@ jobs:
       - name: Run offline regression tests
         run: python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"
       - name: Check Windows PowerShell syntax
+        if: runner.os == 'Windows'
         shell: powershell
         run: |
           $errors = $null

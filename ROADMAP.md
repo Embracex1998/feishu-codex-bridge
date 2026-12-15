@@ -1,12 +1,29 @@
 # Feishu Codex Bridge 路线图
 
-[当前版本](README.md)支持 Windows 单机派单、Codex 会话、独立 Git 工作树、评审、验收和 Git 进度回填。当前默认先评审，自动实施仍需指定范围并明确写下“立即执行”。
+[当前版本](README.md)支持 Windows 和 macOS、独立 Git 工作树、原生 Codex 与 ACP、只读评审、授权实施、验收和 Git 进度回填。日常只需写任务、点发布。项目可独立开启 AI 补全、文案修正和设备指派。
 
-**规划目标是让日常派单仍然只需写任务、点发布。** 任务分配决定如何处理，执行指派决定由哪台电脑上的哪个 Agent 接手。下面是建议的验证顺序，各项均处于规划阶段。
+## 验收记录
+
+本轮实现、设计与回归清单见 [OpenSpec 归档](openspec/changes/archive/2026-12-15-deliver-bridge-roadmap/tasks.md)。[主规范索引](AGENTS.md#主规范索引)列出各项能力及对应的需求和场景。
+
+| 能力 | 已交付与实测 | 可复现证据 |
+| --- | --- | --- |
+| 自动扫描映射 | 扫描目录与子模块，确认业务选项到组件的映射 | [已合并的 PR #3](https://github.com/Embracex1998/feishu-codex-bridge/pull/3) · [映射测试](scripts/test_mapped_sessions.py) |
+| 只填主项，补全九列 | 模拟表上验证空列补全、保留人工内容、并发变更、超时恢复和单次派单 | [十列配置](examples/auto-fill.json) · [补全测试](scripts/test_bridge_autofill.py) |
+| 任务分配 | 相同文案在建议模式下只评审，开启项目授权后在独立工作树改字并校验 | [策略测试](scripts/test_bridge_policy.py) · [派单测试](scripts/test_dispatch_worker.py) |
+| 设备指派 | 两个隔离执行端、SQLite 持久化、HTTP 与 HTTPS 回环，验证竞争、撤回、失联和重启 | [领取与认证](scripts/test_bridge_fleet.py) · [端到端场景](scripts/test_bridge_delivery.py) |
+| 原生与 ACP | Windows 使用真实 Codex 和 OpenCode 2.0.24，在同一张模拟表派发评审。独立覆盖权限拒绝、取消、会话恢复 | [真实客户端联调](scripts/test_native_local.py) · [OpenCode 测试](scripts/test_opencode_local.py) |
+| macOS 运行 | Windows 与 macOS 15 Intel 持续执行离线回归，覆盖单实例、模拟唤醒和临时登录项。真实 Git 提交、推送、合并仅在临时本地仓库完成 | [平台测试](scripts/test_bridge_platform.py) · [双平台 CI](https://github.com/Embracex1998/feishu-codex-bridge/actions/workflows/tests.yml) |
+
+**验证边界**　本次全部飞书数据和模型回复均为合成内容。双设备通过隔离执行端模拟。未使用线上飞书、云端模型、物理 Windows 与 Mac 混合组网，也未验证真实 Mac 桌面登录及硬件休眠。下列目标保留为后续实机复核清单。
+
+## 发布后补全原行
+
+研发表只填写 `阶段/任务`，测试表只填写 `问题描述`。按[项目配置](docs/AI补全与任务分配.md)补齐允许的空白业务列。回写前复核空值，回写后核对历史并沿用原发布。遇到冲突或不确定结果先停止，不把生成内容当作执行授权。默认关闭。
 
 ## 1. 任务分配 · 这条任务该怎么做
 
-先让 AI 给出处理建议和一句理由，再由桥接根据项目授权决定可执行的操作。初期只展示建议，负责人可按项目开启“简单任务自动执行”。
+启用 [任务策略](docs/AI补全与任务分配.md) 后，AI 给出处理建议和理由，桥接根据项目授权决定可执行的操作。默认仅建议。首个支持的自动操作是授权文件中的单处文案修正。
 
 | 发布内容 | 建议处理 | 飞书回执示例 |
 | --- | --- | --- |
@@ -22,7 +39,7 @@
 
 ## 2. 飞书指派 · 哪台电脑上的哪个 Agent 接手
 
-计划增加两个可选字段。设备和 Agent 从已登记的列表中选择，表格里只显示易读的别名。
+[多机模式](docs/多机指派与Agent.md) 增加两列，单元格都可以留空。设备和 Agent 从已登记的列表中选择，表格里只显示易读的别名。
 
 | 指定电脑 | 指定 Agent | 领取规则 |
 | --- | --- | --- |
@@ -31,7 +48,7 @@
 | 留空 | 评审助手 | 只从已安装并启用该 Agent 的电脑中选择 |
 | 开发机 B | 测试助手 | 只允许指定组合接手。离线则等待，能力不符则提示重新指派 |
 
-计划由一个协调端读取飞书、分配任务和回写结果。各电脑上的执行程序主动领取分配给自己的任务，报告在线状态、可用 Agent、项目权限和空闲名额。设备凭据和启动命令保存在各自电脑上。
+由一个协调端读取飞书、分配任务和回写结果。各电脑上的执行程序主动领取分配给自己的任务，报告在线状态、可用 Agent、项目权限和空闲名额。设备凭据和启动命令保存在各自电脑上。
 
 - **防重复领取。** 对同一来源、记录和发布版本，协调端只允许一个执行端成功领取。开工前复核发布内容和指派对象。重复扫描、重启和迟到的回执不得触发第二次执行。
 - **改派与断线。** 尚未开工时可重新发布并改派。已经开工的任务先确认原执行端停止，再交接工作树或提交。断线后执行结果不明时，标记待核对，避免两台电脑同时修改代码。
@@ -41,7 +58,7 @@
 
 ## 3. ACP 接入与 Agent 管理
 
-保留现有 Codex 原生接入，增加 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/get-started/introduction) 客户端。目标是让兼容 ACP 的 Agent 共用一套派单流程。每台电脑管理自己的 Agent，协调端按能力指派。
+保留现有 Codex 原生接入，增加 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/get-started/introduction) 客户端。每台电脑[管理自己的 Agent](docs/多机指派与Agent.md)，协调端按能力指派。
 
 - 支持登记、启用、停用和检查连接。通过[初始化协商](https://agentclientprotocol.com/protocol/v1/initialization)记录协议版本、认证要求和可用能力。
 - 首先使用[本机标准输入输出](https://agentclientprotocol.com/protocol/v1/transports)连接 Agent。跨电脑任务由协调端分发，各电脑在本地创建会话并转发进度、权限请求与取消结果。
@@ -51,7 +68,7 @@
 
 ## 4. macOS 本机支持
 
-沿用 Windows 的表格字段、配置结构和授权规则。Mac 可以作为独立运行的桥接主机，也可以作为多机指派中的执行端。
+沿用 Windows 的表格字段、配置结构和授权规则。[Mac 操作指南](docs/macOS.md)覆盖独立运行与多机执行端。
 
 - 支持普通用户完成依赖检查、启动、停止和状态查询，提供 macOS 终端示例和可选的登录自启动。
 - 适配本机工具查找、数据目录和单实例锁。验证休眠唤醒和进程重启后的任务恢复。

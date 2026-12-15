@@ -8,13 +8,13 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import time
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
 
 import bridge_sessions as batch
 from bridge_codex import Codex, app_server_environment
+from fixtures.local_clients import cleanup, native_env
 from feishu_tasks import (ACCEPT, ASSIGN, DEV_FIELDS, RELEASE_FIELDS, TEST_FIELDS,
                           ROUTES, Task, cli_path, fetch, immediate_requested, lark, rows)
 
@@ -255,15 +255,19 @@ class FeishuRouting(unittest.TestCase):
                 self.fail('Timeout should stop this request')
 
     def test_native_cli_preferred_and_hidden(self):
-        with patch('feishu_tasks.shutil.which', return_value='native.exe') as which:
+        self.enterContext(patch('bridge_platform.sys.platform', 'win32'))
+        with patch('bridge_platform.shutil.which', return_value='native.exe') as which:
             self.assertEqual(cli_path(), 'native.exe')
             which.assert_called_once_with('lark-cli.exe')
         root = Path(self.enterContext(TemporaryDirectory(prefix='bridge-cli-path-')))
         binary = root / 'node_modules' / '@larksuite' / 'cli' / 'bin' / 'lark-cli.exe'
         binary.parent.mkdir(parents=True)
         binary.touch()
-        with patch('feishu_tasks.shutil.which', side_effect=[None, str(root / 'lark-cli.cmd')]):
+        with patch('bridge_platform.shutil.which', side_effect=[None, str(root / 'lark-cli.cmd')]):
             self.assertEqual(cli_path(), str(binary))
+        with patch('bridge_platform.shutil.which', side_effect=[None, str(root / 'other/lark-cli.cmd')]):
+            with self.assertRaises(RuntimeError):
+                cli_path()
         with patch('feishu_tasks.cli_path', return_value='local.exe'), \
                 patch('feishu_tasks.subprocess.CREATE_NO_WINDOW', 1234, create=True), \
                 patch('feishu_tasks.subprocess.run') as run:
@@ -603,6 +607,20 @@ class BatchTests(unittest.TestCase):
 
 
 class AppServerMessages(unittest.TestCase):
+    def test_disposable_client_uses_only_local_git_and_model(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME='private',
+                                                       OPENAI_API_KEY='private', GIT_ASKPASS='private'):
+            root = Path(tmp)
+            env = native_env(root, 1)
+            self.assertFalse({'OPENAI_API_KEY', 'GIT_ASKPASS'}.intersection(env))
+            self.assertEqual(env['GIT_ALLOW_PROTOCOL'], 'file')
+            self.assertEqual(env['GIT_CONFIG_NOSYSTEM'], '1')
+            self.assertEqual(env['GIT_CONFIG_GLOBAL'], os.devnull)
+            self.assertEqual(Path(env['CODEX_HOME']), root / 'codex')
+            self.assertEqual(Path(env['USERPROFILE']), root)
+            settings = (root / 'codex' / 'config.toml').read_text(encoding='utf-8')
+            self.assertIn('base_url = "http://127.0.0.1:1/v1"', settings)
+
     def test_spawn_does_not_inherit_desktop_runtime_or_lose_user_settings(self):
         env = dict(CODEX_HOME='custom-home', PATH='original-path', CODEX_PERMISSION_PROFILE='custom',
                    CODEX_THREAD_ID='parent', CODEX_SESSION_ID='session', CODEX_WINDOWS_REGISTERED_CORE='1',
@@ -686,25 +704,11 @@ class AppServerMessages(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('BRIDGE_TEST_CODEX_LOCAL') == '1', 'Use a temporary real local Codex home on request')
 class CodexHandshake(unittest.TestCase):
-    @staticmethod
-    def cleanup_home(home):
-        # A Windows helper can release the temporary CODEX_HOME just after stdio exits.
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                home.cleanup()
-                return
-            except PermissionError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.25)
-
     def test_persistent_local_thread_no_turn(self):
         home = TemporaryDirectory(prefix='bridge-codex-local-')
-        self.addCleanup(self.cleanup_home, home)
+        self.addCleanup(cleanup, home)
         root = Path(home.name)
-        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(root / 'tmp-home')))
-        (root / 'tmp-home').mkdir()
+        self.enterContext(patch.dict(os.environ, native_env(root, 1), clear=True))
         sample_dir = root / 'sample'
         sample_dir.mkdir()
         project_root = root / 'project'

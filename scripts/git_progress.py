@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import bridge_sessions as sessions
 from bridge_config import COMPONENTS, PREFIX, REPOS
+from bridge_platform import require_tool
 
 LABELS = ({**{name: spec['name'] for name, spec in COMPONENTS.items()}, 'index': '索引'}
           if COMPONENTS else {'desktop': '客户端', 'server': '服务端', 'index': '索引'})
@@ -21,7 +22,7 @@ SHA = re.compile('[0-9a-f]{40}')
 def git(repo, *args):
     """Only query existing objects, refs and the configured remote. Never fetch or change refs."""
     try:
-        p = subprocess.run(['git', '--no-replace-objects', '-C', str(repo), *args],
+        p = subprocess.run([require_tool('git'), '--no-replace-objects', '-C', str(repo), *args],
                            capture_output=True, encoding='utf-8', errors='replace', timeout=12,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                            env=dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0',
@@ -217,21 +218,24 @@ class Progress:
         return Evidence(name, sha, '已提交，远端待核对' if unknown else '本地已提交')
 
     def describe(self, task, state):
+        return render(self.evidence(task, state), self.show_links)
+
+    def evidence(self, task, state):
         if not self.branches or task.for_check:
-            return ''
+            return []
         folder = sessions.destination(task, None)
         if not (folder / 'session.json').is_file():
-            return ''
+            return []
         session = sessions.restore(folder)
         publication = json.dumps([task.publisher, task.stamp, task.digest])
         if (session.get('record') != task.id or session.get('source') != task.source
                 or session.get('thread') != state['thread'] or session.get('pins') != self.cfg['pins']
                 or session.get('publication') != hashlib.sha256(publication.encode()).hexdigest()):
-            return ''
+            return []
         entries = []
         for name in LABELS:
             if name in self.branches:
                 evidence = self.inspect(name, folder, task.id, self.cfg['pins'][name])
                 if evidence:
                     entries.append(evidence)
-        return render(entries, self.show_links)
+        return entries

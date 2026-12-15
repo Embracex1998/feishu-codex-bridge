@@ -7,6 +7,7 @@ import subprocess
 
 from bridge_config import DOCUMENTS, MAPPING, PROFILE, ROUTES
 from bridge_suggest import task_suggestion
+from bridge_platform import require_tool
 
 
 # Only literal terms and paths from the local operator profile reach Git.
@@ -46,7 +47,7 @@ def source_excerpts(task, pins, repos, suggestion=None):
             prefix = component['path'] + '/'
             paths = [(':(exclude)' if p.startswith(':(exclude)') else '') + prefix + p.removeprefix(':(exclude)')
                      for p in paths]
-        args = ['git', '-C', str(repos[name]), '-c', 'core.quotePath=false', 'grep', '--threads=1',
+        args = [require_tool('git'), '-C', str(repos[name]), '-c', 'core.quotePath=false', 'grep', '--threads=1',
                 '--no-textconv', '-inIF', '-m', '100' if name == 'index' else '20']
         for term in terms:
             args.extend(('-e', term))
