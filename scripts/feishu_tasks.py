@@ -16,6 +16,7 @@ from typing import Callable
 from bridge_config import MAPPING, PROFILE, ROUTES, require_profile
 from bridge_suggest import task_suggestion
 from bridge_policy import decide
+from bridge_devices import alias
 
 ASSIGN = 'Codex 派单'
 ACCEPT = '提交验收'
@@ -25,6 +26,7 @@ DEV_FIELDS = ('阶段/任务', '状态', '所属模块', '责任人', '依赖', 
 TEST_FIELDS = ('问题描述', '验收状态', '类型', '研发回复', '备注', '图片', '提出日期', '解决日期',
                '父记录', ASSIGN, *RELEASE_FIELDS)
 SOURCE_FIELDS = {'研发': DEV_FIELDS, '测试': TEST_FIELDS}
+ASSIGNEES = ('指定电脑', '指定 Agent')
 RECORD_ID = re.compile(r'rec[A-Za-z0-9]+')
 PAGE_SIZE = 200
 
@@ -68,6 +70,8 @@ class Task:
     session: str = ''
     digest: str = ''
     immediate: bool = False
+    device: str = ''
+    agent: str = ''
 
     @property
     def published(self):
@@ -172,7 +176,19 @@ def immediate_requested(title, description=None) -> bool:
 
 
 def resolve_targets():
-    return require_profile()['targets']
+    profile = require_profile()
+    if 'targets' not in profile or 'worker' in profile and 'coordinator' not in profile:
+        raise RuntimeError('执行端不读取飞书，请在协调端核对原表。')
+    return profile['targets']
+
+
+def fields(source):
+    return SOURCE_FIELDS[source] + (ASSIGNEES if 'coordinator' in PROFILE else ())
+
+
+def token(task, rev):
+    raw = json.dumps([task.source, task.id, task.publisher, task.stamp, task.digest, rev])
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def image_metadata(value):
@@ -207,12 +223,15 @@ def task_from_record(source, id_, rec):
             publisher = identifier.strip()
     value = rec['发布时间']
     stamp = str(value).strip() if type(value) in (str, int, float) else ''
-    business = {k: rec[k] for k in SOURCE_FIELDS[source] if k not in RELEASE_FIELDS}
+    business = {k: rec[k] for k in fields(source) if k not in RELEASE_FIELDS}
     if source == '测试':
         business['图片'] = image_metadata(business['图片'])
     serialized = json.dumps(business, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     digest = hashlib.sha256(serialized.encode('utf-8')).hexdigest()
     review = []
+    device, agent = (text(business.get(name)) for name in ASSIGNEES)
+    if any(v and not alias(v) for v in (device, agent)):
+        review.append('指派列仅接受单个已登记别名')
     link = PROFILE.get('links', {}).get(source, '')
     if source == '研发':
         area, acceptance = text(rec['所属模块']), text(rec['验收标准'])
@@ -250,7 +269,8 @@ def task_from_record(source, id_, rec):
     return Task(source, id_, title, state, area, '、'.join(review), acceptance, link, route,
                 json.dumps(notes, ensure_ascii=False), release=release, stamp=stamp, publisher=publisher,
                 progress=text(rec['Codex 执行状态']), session=text(rec['Codex 会话']), digest=digest,
-                immediate=bool(route) and immediate_requested(rec[title_field], rec[detail_field]))
+                immediate=bool(route) and immediate_requested(rec[title_field], rec[detail_field]),
+                device=device, agent=agent)
 
 
 def fetch(read=lark, *, targets=None):
@@ -260,7 +280,7 @@ def fetch(read=lark, *, targets=None):
         raise ValueError('无法识别的飞书任务来源。')
     items = []
     for source, (base, table) in targets.items():
-        for id_, rec in rows(read, base, table, SOURCE_FIELDS[source]):
+        for id_, rec in rows(read, base, table, fields(source)):
             task = task_from_record(source, id_, rec)
             if task is not None:
                 items.append(task)

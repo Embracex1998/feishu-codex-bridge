@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from bridge_schema import mapping_binding, string_list, unique_keys, validate_mapping
 from bridge_policy import validate_policy
+from bridge_devices import validate_devices
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILE = ROOT / 'bridge.local.json'
@@ -98,7 +99,9 @@ def validate_profile(data):
     project = Path(data['project'])
     if not project.is_absolute() or project.resolve() == ROOT:
         raise ValueError('project 应为独立的 Codex 业务项目绝对路径。')
-    validate_targets(data.get('targets'))
+    validate_devices(data)
+    if 'worker' not in data or 'coordinator' in data or 'targets' in data:
+        validate_targets(data.get('targets'))
     validate_customization(data)
     if 'taskPolicy' in data:
         validate_policy(data['taskPolicy'], routes(data))
@@ -153,8 +156,10 @@ def require_profile():
 
 def check_binding(cfg):
     profile = require_profile()
-    if (Path(cfg['project']).resolve() != Path(profile['project']).resolve()
+    if ('worker' in profile and 'coordinator' not in profile
+            or Path(cfg['project']).resolve() != Path(profile['project']).resolve()
             or cfg.get('mappingBinding') != mapping_binding(profile.get('mapping'))
             or cfg.get('worktreePrefix', PREFIX) != PREFIX or cfg.get('repositories', REPOS) != REPOS
-            or cfg['targets'] != profile['targets']):
+            or cfg.get('coordinator') != profile.get('coordinator', {}).get('projectId')
+            or not profile.get('targets') or cfg['targets'] != profile['targets']):
         raise RuntimeError('业务项目、派单映射或飞书来源与初始化记录不一致，拒绝复用派单历史。')

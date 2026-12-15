@@ -46,6 +46,8 @@ def manual_guard(args):
 
 def fetch():
     """Use the same publisher and original table binding for manual handoffs."""
+    if 'coordinator' in PROFILE or 'worker' in PROFILE:
+        raise RuntimeError('已启用多机指派，请从协调端领取任务。')
     import feishu_dispatch as dispatch
     cfg = dispatch.load(dispatch.CONFIG)
     check_binding(cfg)

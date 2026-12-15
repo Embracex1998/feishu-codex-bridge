@@ -6,6 +6,10 @@
 *.pem
 *.pfx
 *.key
+*.token
+agents.json
+executor.json
+worker-state/
 *.sqlite*
 *.db
 *.jsonl

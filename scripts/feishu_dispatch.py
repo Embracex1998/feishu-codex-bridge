@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
-import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -21,13 +20,14 @@ from uuid import UUID
 
 import bridge_sessions as sessions
 import bridge_policy as policy
+from bridge_fleet import Broker, ref
+from bridge_transport import serving
 from bridge_config import (HOME, MAPPING, PREFIX, PROFILE, PROFILE_FILE, REPOS, check_binding, mapping_binding,
                            read_profile, require_profile)
 from git_progress import Progress
 from bridge_codex import Codex, ThreadBusy
 from bridge_review import review_context
-from feishu_tasks import (RELEASE_FIELDS, ROUTES, SOURCE_FIELDS,
-                          cli_path, fetch, lark, resolve_targets)
+from feishu_tasks import RELEASE_FIELDS, ROUTES, cli_path, fetch, fields, lark, resolve_targets, token
 
 CONFIG = HOME / 'config.json'
 STATUS = HOME / 'status.json'
@@ -111,8 +111,12 @@ def configure(args):
     if CONFIG.exists() or running():
         raise RuntimeError('已有本机配置，保留原文件。')
     _, pins = sessions.baseline(args.repos.resolve(), args.index)
-    owner = str(UUID(args.owner))
-    check_threads(owner, args.accept, pins)
+    owner = None
+    if 'coordinator' not in PROFILE:
+        if not args.owner or not args.accept:
+            raise ValueError('单机派单需要 --owner 和 --accept。')
+        owner = str(UUID(args.owner))
+        check_threads(owner, args.accept, pins)
     user = identity()
     targets = resolve_targets()
     items = fetch(targets=targets)
@@ -120,6 +124,7 @@ def configure(args):
         raise RuntimeError('首次启用前发现已有发布，请先核对。')
     save(CONFIG, dict(repos=str(args.repos.resolve()), pins=pins, owner=owner,
                       accept=args.accept, publisher=user, targets=targets,
+                      coordinator=PROFILE.get('coordinator', {}).get('projectId'),
                       project=str(sessions.PROJECT), since=int(time.time()),
                       worktreePrefix=PREFIX, repositories=REPOS, mappingBinding=mapping_binding(MAPPING)))
     print(f'已核对两张表及 {len(items)} 条有效记录，0 条已发布。配置目录 {HOME}')
@@ -139,6 +144,8 @@ def update(cfg, task, message, thread=None):
         link = 'codex://threads/' + str(UUID(thread))
         if link != task.session:
             fields['Codex 会话'] = link
+    elif thread == '' and task.session:
+        fields['Codex 会话'] = ''
     if fields:
         lark('base', '+record-upsert', *record_args(cfg, task),
              '--json', json.dumps(fields, ensure_ascii=False))
@@ -182,7 +189,7 @@ def revision(cfg, task, read=lark):
     The datetime visible in the grid can be rounded to minutes. Use the history
     revision as the nonce, and ignore our own progress writes.
     """
-    business = set(SOURCE_FIELDS[task.source]) - set(RELEASE_FIELDS)
+    business = set(fields(task.source)) - set(RELEASE_FIELDS)
     last_edit = last_status = 0
     for item in history(cfg, task, read):
         rev = int(item['rev'])
@@ -196,11 +203,6 @@ def revision(cfg, task, read=lark):
         if changes & business:
             last_edit = max(last_edit, rev)
     return None
-
-
-def token(task, rev):
-    raw = json.dumps([task.source, task.id, task.publisher, task.stamp, task.digest, rev])
-    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def block_reason(task, existing=False):
@@ -238,7 +240,7 @@ def observe(state, task, rev, now):
     if state.get('observed') != version:
         for obsolete in ('hold', 'blocked'):
             state.pop(obsolete, None)
-    if not task.route and edit > pub:
+    if (not task.route or 'coordinator' in PROFILE) and edit > pub:
         state.pop('observed', None)
         return '发布后任务或派单范围有变更，等待重新发布', None
     if task.immediate and edit > pub:
@@ -274,10 +276,15 @@ def current(cfg, task, expected):
     if STOP.exists() or identity() != cfg['publisher']:
         raise Hold('本机已暂停或飞书账号变化')
     rows = fetch(targets={task.source: cfg['targets'][task.source]})
-    fresh, = [t for t in rows if t.id == task.id]
+    matches = [t for t in rows if t.id == task.id]
+    if len(matches) != 1:
+        raise Hold('原记录已变化，等待下次核对')
+    fresh, = matches
     rev = revision(cfg, fresh)
     if (not fresh.published or fresh.publisher != cfg['publisher'] or fresh.digest != task.digest
-            or fresh.immediate != task.immediate or not rev or (fresh.immediate and rev[1] > rev[0])
+            or fresh.immediate != task.immediate or not rev
+            or (fresh.immediate or 'coordinator' in PROFILE) and rev[1] > rev[0]
+            or (fresh.device, fresh.agent) != (task.device, task.agent)
             or token(fresh, rev) != expected):
         raise Hold('需求或发布状态变化，等待下次核对')
     return fresh
@@ -478,6 +485,9 @@ class Monitor:
         self.book = HOME / 'ledger.json'
         self.ledger = load(self.book) if self.book.exists() else {}
         self.jobs = {}
+        self.decisions = {}
+        self.broker = (Broker(HOME / 'fleet.sqlite3', PROFILE, cfg['pins'], self.verify_remote)
+                       if 'coordinator' in PROFILE else None)
         self.healthy = 0
         for state in self.ledger.values():
             state.pop('observed', None)  # restart always observes a full quiet period
@@ -485,6 +495,40 @@ class Monitor:
                 saved = get_receipt(version)
                 if saved:
                     state.update(saved)
+
+    def verify_remote(self, task, version):
+        if (self.ledger.get(ref(task), {}).get('verified') != version
+                or read_profile(PROFILE_FILE) != PROFILE):
+            return False
+        try:
+            fresh = current(self.cfg, task, version)
+        except Hold:
+            return False
+        return verified_editor(self.cfg, fresh)
+
+    def remote(self, task, state, rev, now):
+        key = ref(task)
+        version = token(task, rev) if rev and rev[1] <= rev[0] else None
+        self.broker.retire(key, version)
+        if not version or not self.broker.exists(version):
+            message, candidate = observe(state, task, rev, now)
+            if not candidate:
+                update(self.cfg, task, message, '')
+                return
+            if 'taskPolicy' in PROFILE:
+                # An optional classification must never block scanning the rest of the table.
+                if candidate not in self.decisions:
+                    self.decisions[candidate] = self.pool.submit(policy.decide, task, PROFILE['taskPolicy'], ROUTES)
+                if not self.decisions[candidate].done():
+                    update(self.cfg, task, '等待领取 · 正在核对处理建议', '')
+                    return
+                decision = self.decisions.pop(candidate).result()
+            else:
+                decision = policy.decide(task, None, ROUTES)
+            save(self.book, self.ledger)
+            self.broker.submit(task, candidate, rev[0], decision)
+        message, tid = self.broker.status(version)
+        update(self.cfg, task, message, tid or '')
 
     def finish(self):
         for key, (future, _) in list(self.jobs.items()):
@@ -507,6 +551,8 @@ class Monitor:
 
     def route(self, task, now):
         key = task.source + '/' + task.id
+        if self.broker and (not task.published or task.publisher != self.cfg['publisher']):
+            self.broker.retire(key)
         if task.release != '已发布':
             if key in self.ledger:
                 prior = self.ledger[key]
@@ -521,7 +567,7 @@ class Monitor:
                 self.ledger[key].pop('observed', None)
             return
         state = self.ledger.setdefault(key, {})
-        if (key not in self.jobs and state.get('sent') and state.get('digest') == task.digest
+        if (not self.broker and key not in self.jobs and state.get('sent') and state.get('digest') == task.digest
                 and state.get('done_stamp') == task.stamp):
             try:
                 status = '' if task.for_check else self.progress.describe(task, state)
@@ -532,6 +578,8 @@ class Monitor:
             update(self.cfg, task, status or state['result'], state['thread'])
             return
         rev = revision(self.cfg, task)
+        if self.broker and (not rev or state.get('verified') != token(task, rev)):
+            self.broker.retire(key, token(task, rev) if rev else None)
         if rev:
             proof = token(task, rev)
             if state.get('verified') != proof:
@@ -545,6 +593,9 @@ class Monitor:
                     return
                 state.update(verified=proof)
                 state.pop('denied', None)
+        if self.broker:
+            self.remote(task, state, rev, now)
+            return
         if key in self.jobs:
             if not rev or token(task, rev) != state['pending']:
                 update(self.cfg, task, '需求或发布有变更 · 等待原会话本轮结束')
@@ -608,10 +659,18 @@ class Monitor:
                     self.ledger[key].pop('observed', None)
         for key in self.ledger.keys() - seen:
             self.ledger[key].pop('observed', None)
+            if self.broker and not STOP.exists():
+                self.broker.retire(key)
+        active = len(self.jobs)
+        if self.broker:
+            keep = {row.get('observed') for row in self.ledger.values()}
+            for version in self.decisions.keys() - keep:
+                self.decisions.pop(version).cancel()
+            active = sum(r['stage'] in ('reserved', 'running', 'uncertain') for r in self.broker.active())
         save(self.book, self.ledger)
         if not errors:
             self.healthy += 1
-        return dict(valid=len(items), published=count, errors=errors, git_errors=self.progress_errors, active=len(self.jobs),
+        return dict(valid=len(items), published=count, errors=errors, git_errors=self.progress_errors, active=active,
                     successful_scans=self.healthy)
 
 
@@ -625,10 +684,12 @@ def run(cfg):
         save(STATUS, report)
         try:
             repos, pins = sessions.baseline(Path(cfg['repos']), cfg['pins']['index'])
-            if pins != cfg['pins'] or not shutil.which('codex.exe'):
+            if pins != cfg['pins'] or 'coordinator' not in PROFILE and not shutil.which('codex.exe'):
                 raise RuntimeError('发布仓库固定版本或 Codex 环境不匹配')
-            with ThreadPoolExecutor(max_workers=sessions.MAX_TASKS + 1) as pool:
-                monitor = Monitor(cfg, repos, pool)
+            pool = ThreadPoolExecutor(max_workers=sessions.MAX_TASKS + 1)
+            monitor = Monitor(cfg, repos, pool)
+            endpoint = serving(monitor.broker, PROFILE['coordinator']) if monitor.broker else nullcontext()
+            with pool, endpoint:
                 while not STOP.exists():
                     due = time.monotonic() + INTERVAL
                     try:
@@ -658,8 +719,8 @@ def main():
     init = cmds.add_parser('configure')
     init.add_argument('--repos', required=True, type=Path)
     init.add_argument('--index', required=True)
-    init.add_argument('--owner', required=True)
-    init.add_argument('--accept', required=True)
+    init.add_argument('--owner')
+    init.add_argument('--accept')
     for key in ('check', 'progress', 'run', 'stop', 'status'):
         cmds.add_parser(key)
     args = parser.parse_args()
@@ -684,10 +745,17 @@ def main():
         repos, pins = sessions.baseline(Path(cfg['repos']), cfg['pins']['index'])
         if pins != cfg['pins']:
             raise RuntimeError('代码基线不匹配。')
-        check_threads(cfg['owner'], cfg['accept'], pins)
+        if 'coordinator' not in PROFILE:
+            check_threads(cfg['owner'], cfg['accept'], pins)
         items = fetch(targets=cfg['targets'])
-        print(f'业务项目、代码基线、协调与验收会话均已核对。有效记录 {len(items)}，已发布 {sum(t.published for t in items)}，只读。')
+        print(f'业务项目、代码基线及原表均已核对。有效记录 {len(items)}，已发布 {sum(t.published for t in items)}，只读。')
         if args.command == 'progress':
+            if 'coordinator' in PROFILE:
+                if (HOME / 'fleet.sqlite3').exists():
+                    broker = Broker(HOME / 'fleet.sqlite3', PROFILE, pins, None)
+                    for row in broker.active():
+                        print(row['ref'], broker.status(row['version'])[0])
+                return
             progress = Progress(cfg, repos, PROFILE.get('gitProgress', {}))
             ledger = load(HOME / 'ledger.json')
             for task in items:
