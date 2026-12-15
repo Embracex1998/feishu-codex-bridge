@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="434" viewBox="0 0 960 434" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">飞书研发任务表的发布按钮配置示意</title>
+  <desc id="desc">点击某行的发布或重新发布按钮，只修改这一行。发布状态固定选已发布，发布人引用触发人，发布时间引用触发时间。</desc>
+  <style>
+    text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size: 19px; fill: #1f2b41 }
+    .heading { font-size: 22px; font-weight: 600 }
+    .small { font-size: 17px; fill: #526178 }
+    .white { fill: #fff; font-weight: 600 }
+    .ref { fill: #1749af; font-weight: 600 }
+    .pill { fill: #166342; font-weight: 600 }
+    .grid { fill: none; stroke: #d8e1ed }
+  </style>
+  <rect width="960" height="434" rx="16" fill="#f4f7fc"/>
+  <circle cx="44" cy="39" r="16" fill="#2156ce"/>
+  <text x="44" y="46" text-anchor="middle" class="white">1</text>
+  <text x="74" y="47" class="heading">点击按钮时</text>
+  <text x="930" y="45" text-anchor="end" class="small">研发任务表 · 配置示意</text>
+  <rect x="28" y="70" width="904" height="102" rx="9" fill="#fff" stroke="#d8e1ed"/>
+  <path d="M28 111H932 M453 70V172 M678 70V172" class="grid"/>
+  <g class="small">
+    <text x="54" y="97" class="small">阶段/任务</text>
+    <text x="481" y="97" class="small">发布状态</text>
+    <text x="706" y="97" class="small">发布任务</text>
+  </g>
+  <text x="54" y="149">导出表格时表头重复</text>
+  <rect x="481" y="126" width="70" height="31" rx="15" fill="#ecf0f6"/>
+  <text x="516" y="148" text-anchor="middle" class="small">草稿</text>
+  <rect x="706" y="121" width="198" height="40" rx="8" fill="#2156ce"/>
+  <text x="805" y="148" text-anchor="middle" class="white">发布 / 重新发布</text>
+  <path d="M878 148L903 164L892 166L899 180L892 183L885 169L878 177Z" fill="#152342" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="44" cy="213" r="16" fill="#2156ce"/>
+  <text x="44" y="220" text-anchor="middle" class="white">2</text>
+  <text x="74" y="221" class="heading">修改记录</text>
+  <text x="184" y="220" class="small">只更新第 1 步中被点击的那一行</text>
+  <rect x="28" y="244" width="904" height="162" rx="9" fill="#fff" stroke="#d8e1ed"/>
+  <path d="M28 298H932 M28 352H932" class="grid"/>
+  <text x="54" y="278">发布状态</text>
+  <text x="54" y="332">发布人</text>
+  <text x="54" y="386">发布时间</text>
+  <path d="M205 271h32l-7 -7m7 7l-7 7 M205 325h32l-7 -7m7 7l-7 7 M205 379h32l-7 -7m7 7l-7 7" fill="none" stroke="#75869d" stroke-width="2"/>
+  <rect x="289" y="254" width="93" height="34" rx="17" fill="#dcf6e6"/>
+  <text x="335" y="278" text-anchor="middle" class="pill">已发布</text>
+  <rect x="289" y="308" width="180" height="34" rx="6" fill="#eaf1ff"/>
+  <rect x="289" y="362" width="180" height="34" rx="6" fill="#eaf1ff"/>
+  <text x="302" y="332" class="ref">第 1 步 · 触发人</text>
+  <text x="302" y="386" class="ref">第 1 步 · 触发时间</text>
+  <text x="535" y="278" class="small">固定选择这个单选项</text>
+  <text x="535" y="332" class="small">动态引用每次点击按钮的人</text>
+  <text x="535" y="386" class="small">动态引用每次点击按钮的时间</text>
+</svg>
