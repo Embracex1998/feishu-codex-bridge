@@ -58,11 +58,30 @@ def verify_locations(project, mapping):
             raise ValueError(f'{name} 组件目录不存在或与 Git 子模块重叠。')
 
 
+def verify_bindings(state_dir, profile, mapping):
+    worker = profile.get('worker', {})
+    checks = (
+        (state_dir / 'config.json', {'targets': profile.get('targets'),
+                                     'coordinator': profile.get('coordinator', {}).get('projectId')}),
+        (state_dir / 'worker-state' / 'executor.json', {k: worker.get(k) for k in ('device', 'projectId')}),
+    )
+    for path, expected in checks:
+        if not path.exists():
+            continue
+        saved = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_keys)
+        if (not isinstance(saved, dict) or saved.get('mappingBinding') != mapping_binding(mapping)
+                or not isinstance(saved.get('project'), str)
+                or Path(saved['project']).resolve() != Path(profile['project']).resolve()
+                or any(saved.get(k) != value or value is None and k != 'coordinator'
+                       for k, value in expected.items())):
+            raise ValueError('现有扫描器或执行端绑定了其他项目、设备、表格或范围，已保留原配置。请核对运行与迁移说明。')
+
+
 def confirm(draft, profile_path, state_dir):
     """Validate before writing and preserve a byte-exact local backup."""
     from bridge_config import validate_profile
     if not profile_path.is_file() or linked(profile_path):
-        raise ValueError('请先准备本机 bridge.local.json 并填写 project 和 targets。')
+        raise ValueError('请先准备本机 bridge.local.json 并填写 project 和对应角色的配置。')
     original = profile_path.read_bytes()
     profile = validate_profile(json.loads(original.decode('utf-8-sig'), object_pairs_hook=unique_keys))
     project = Path(profile['project'])
@@ -71,12 +90,7 @@ def confirm(draft, profile_path, state_dir):
     mapping = draft['mapping']
     validate_mapping(mapping)
     verify_locations(project, mapping)
-    binding = state_dir / 'config.json'
-    if binding.exists():
-        saved = json.loads(binding.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_keys)
-        if (not isinstance(saved, dict) or saved.get('mappingBinding') != mapping_binding(mapping)
-                or Path(saved['project']).resolve() != project.resolve() or saved['targets'] != profile['targets']):
-            raise ValueError('现有派单记录绑定了其他项目、表格或范围，已保留原配置。请核对运行与迁移说明。')
+    verify_bindings(state_dir, profile, mapping)
     if profile.get('mapping') == mapping:
         print('配置已经使用这份映射。')
         return
@@ -107,6 +121,7 @@ def confirm(draft, profile_path, state_dir):
             output.write((json.dumps(profile, indent=2, ensure_ascii=False) + '\n').encode())
         if profile_path.read_bytes() != original:
             raise RuntimeError('写入前配置发生变化，已保留最新文件。')
+        verify_bindings(state_dir, profile, mapping)
         temp.replace(profile_path)
     finally:
         temp.unlink(missing_ok=True)
