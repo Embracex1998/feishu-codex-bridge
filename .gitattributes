@@ -5,3 +5,5 @@ LICENSE text eol=lf
 *.ps1 text eol=crlf
 *.json text eol=lf
 *.yml text eol=lf
+*.yaml text eol=lf
+.agents/skills/.openspec-target text eol=lf
