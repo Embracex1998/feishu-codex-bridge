@@ -1,0 +1,76 @@
+{
+  "project": "D:/projects/example-product",
+  "name": "示例项目",
+  "context": "Windows 客户端与服务端分别维护。具体实现以固定提交为准。",
+  "targets": {
+    "研发": [
+      "REPLACE_DEV_BASE",
+      "tblREPLACEDEV"
+    ],
+    "测试": [
+      "REPLACE_TEST_BASE",
+      "tblREPLACETEST"
+    ]
+  },
+  "links": {
+    "研发": "",
+    "测试": ""
+  },
+  "stateFolder": "FeishuCodexBridge",
+  "gitProgress": {
+    "branches": {
+      "desktop": [
+        "main"
+      ],
+      "server": [
+        "main"
+      ],
+      "index": [
+        "main"
+      ]
+    },
+    "links": false
+  },
+  "worktreePrefix": "bridge",
+  "repositories": {
+    "index": "index",
+    "desktop": "client",
+    "server": "api"
+  },
+  "documents": [
+    "AGENTS.md",
+    "README.md",
+    "docs/guide.md"
+  ],
+  "instructions": "按项目说明核对验收范围，缺少信息时标明待确认项。",
+  "review": {
+    "topics": [
+      {
+        "match": [
+          "导出",
+          "export"
+        ],
+        "terms": [
+          "导出记录",
+          "export_rows"
+        ]
+      }
+    ],
+    "paths": {
+      "index": [
+        "README.md",
+        "docs/guide.md"
+      ],
+      "desktop": [
+        "src/*.js",
+        ":(exclude)src/generated/**"
+      ],
+      "server": [
+        "src/*.py"
+      ]
+    },
+    "boost": [
+      "export_rows"
+    ]
+  }
+}

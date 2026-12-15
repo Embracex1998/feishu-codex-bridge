@@ -1,0 +1,295 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Read the project's two Feishu sources. This command never claims or edits a row."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Callable
+
+from bridge_config import PROFILE, require_profile
+
+ASSIGN = 'Codex 派单'
+ROUTES = {'仅设计': (), '客户端开发': ('desktop',), '服务端开发': ('server',), '双端开发': ('desktop', 'server')}
+ACCEPT = '提交验收'
+RELEASE_FIELDS = ('发布状态', '发布时间', '发布人', 'Codex 执行状态', 'Codex 会话')
+DEV_FIELDS = ('阶段/任务', '状态', '所属模块', '责任人', '依赖', '验收标准', '进度说明', '版本号',
+              '计划完成', '关联阶段', '关联问题', ASSIGN, *RELEASE_FIELDS)
+TEST_FIELDS = ('问题描述', '验收状态', '类型', '研发回复', '备注', '图片', '提出日期', '解决日期',
+               '父记录', ASSIGN, *RELEASE_FIELDS)
+SOURCE_FIELDS = {'研发': DEV_FIELDS, '测试': TEST_FIELDS}
+RECORD_ID = re.compile(r'rec[A-Za-z0-9]+')
+PAGE_SIZE = 200
+
+# Accept an instruction at a line/clause boundary, not a substring of a sentence.
+_IMMEDIATE = re.compile(
+    r'(?:^|[，,。；;！!])\s*(?:请\s*)?(?:【\s*立即执行\s*】|立即执行(?=\s*(?:[：:，,。；;！!]|$)))'
+    r'|(?<=\s)【\s*立即执行\s*】\s*$'
+)
+_REVIEW_ONLY = re.compile(
+    r'禁止|严禁|切勿|请勿|勿执行|不要|不可|不准|不许|不允许|不应|不得|不能|不必|不需要|无需|无须|'
+    r'暂不|先不|不执行|不实施|不改|不动|不做|不开发|不落地|不接受|不授权|不批准|别动|别执行|'
+    r'暂停|暂缓|撤回|取消执行|推迟|稍后|尚未确认|(?:待|先|等待)(?:确认|批准|审批|同意|评审|授权)|等我|'
+    r'是否|能否|可否|可以吗|行不行|[?？]|立即执行】?[吗么呢]|'
+    r'如果|假如|若|条件|除非|只要|一旦|否则|有空再|有时间再|才(?:可|能|允许|执行)|'
+    r'(?:通过|审批|评审|验证|验收|同意|批准|确认|授权|完成|解决|结束|满足|允许|上线|发布|准备好)(?:之|以)?后|'
+    r'(?:仅|只|先)(?:限|需|要|能|做|作|进行|允许|提供|给|出|生成|输出){0,2}'
+    r'(?:只读|评审|审查|调研|研究|分析|看|讨论|评估|方案|设计|建议|检查|核对|报告|结论)|'
+    r'只读|只看|仅供|示例|举例|例如|比如|引用|样例|范例|原话|按钮文案|文案为|文案是|'
+    r'立即执行】?(?:的)?(?:按钮|选项|标签|文案|字样|字段|作为|这几个字)|'
+    r'(?:点击|单击|按钮|文案|文字|标题|示范|例子|示意|写成|改成|改为|显示|输入|提示|链接|命名)(?:是|为)?[：:]?【?立即执行'
+)
+_QUOTED = re.compile(r'''[“‘「『"'`][^“”‘’「」『』"'`]*立即执行|```|~~~''')
+
+
+@dataclass(frozen=True)
+class Task:
+    source: str
+    id: str
+    title: str
+    status: str
+    area: str
+    review: str
+    acceptance: str
+    link: str
+    route: str
+    notes: str
+    release: str = '草稿'
+    stamp: str = ''
+    publisher: str = ''
+    progress: str = ''
+    session: str = ''
+    digest: str = ''
+    immediate: bool = False
+
+    @property
+    def published(self):
+        return self.release == '已发布' and bool(self.stamp and self.publisher)
+
+    @property
+    def ready(self):
+        # Publication is the dispatch action. A blank scope is review-only.
+        return (self.published and bool(self.title) and not self.review and
+                (self.route in ROUTES or (not self.route and not self.immediate)))
+
+    @property
+    def for_check(self):
+        return self.published and self.route == ACCEPT and not self.review
+
+
+def cli_path() -> str:
+    """Prefer the native binary over the npm cmd wrapper for unattended calls."""
+    binary = shutil.which('lark-cli.exe')
+    if binary:
+        return binary
+    wrapper = shutil.which('lark-cli')
+    if not wrapper:
+        raise RuntimeError('找不到 lark-cli，请检查飞书命令行环境。')
+    binary = Path(wrapper).parent / 'node_modules' / '@larksuite' / 'cli' / 'bin' / 'lark-cli.exe'
+    return str(binary) if binary.is_file() else wrapper
+
+
+def lark(*args):
+    try:
+        result = subprocess.run([cli_path(), *args, '--as', 'user', '--format', 'json'],
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=60,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        # TimeoutExpired includes CLI arguments such as table tokens and write payloads.
+        raise RuntimeError('飞书命令超时，请稍后重试。') from None
+    if result.returncode:
+        raise RuntimeError(f'飞书读取失败（{args[0]} {args[1]}），请检查当前账号权限或连接。')
+    reply = json.loads(result.stdout)
+    if not reply.get('ok') or not isinstance(reply.get('data'), dict):
+        raise RuntimeError('飞书响应缺少数据，已停止读取。')
+    return reply['data']
+
+
+def rows(read: Callable, base: str, table: str, fields: tuple[str, ...]):
+    if not re.fullmatch(r'[A-Za-z0-9]+', base) or not re.fullmatch(r'tbl[A-Za-z0-9]+', table):
+        raise ValueError('无法确认表格标识。')
+    args = ['base', '+record-list', '--base-token', base, '--table-id', table]
+    for field in fields:
+        args.extend(('--field-id', field))
+    seen = set()
+    revision = None
+    offset = 0
+    while True:
+        page = read(*args, '--offset', str(offset), '--limit', str(PAGE_SIZE))
+        columns = page['fields']
+        if not set(fields).issubset(columns) or len(columns) != len(set(columns)):
+            raise ValueError('飞书列名已变化，请核对原表。')
+        if offset and revision != page.get('rev'):
+            raise ValueError('翻页过程中表格被修改，请重新读取。')
+        revision = page.get('rev')
+        for id_, data in zip(page['record_id_list'], page['data'], strict=True):
+            if not RECORD_ID.fullmatch(id_) or id_ in seen:
+                raise ValueError('记录标识无效或重复，请重新读取。')
+            seen.add(id_)
+            yield id_, dict(zip(columns, data, strict=True))
+        if page['has_more'] is False:
+            return
+        if page['has_more'] is not True or not page['data']:
+            raise ValueError('无法确认记录是否完整。')
+        offset += len(page['data'])
+
+
+def text(value):
+    if value is None:
+        return ''
+    if isinstance(value, list):
+        return '、'.join(text(item) for item in value)
+    if not isinstance(value, str):
+        raise ValueError('任务字段格式已变化，请核对原表。')
+    return ' '.join(value.split())
+
+
+def immediate_requested(title, description=None) -> bool:
+    """Only explicit directives in the two original author fields can enable implementation."""
+    parts = []
+    for field in (title, description):
+        if field is None:
+            continue
+        for part in field if isinstance(field, list) else [field]:
+            if not isinstance(part, str):
+                return False
+            parts.append(part)
+    raw = '\n'.join(parts)
+    count = raw.count('立即执行')
+    if not count or _REVIEW_ONLY.search(''.join(raw.split())):
+        return False
+    # Quoted examples, code blocks or a second, non-imperative use make the request ambiguous.
+    if _QUOTED.search(raw):
+        return False
+    return sum(1 for line in raw.splitlines() for _ in _IMMEDIATE.finditer(line)) == count
+
+
+def resolve_targets():
+    return require_profile()['targets']
+
+
+def image_metadata(value):
+    """Never copy expiring download URLs into handoffs or compare them for edits."""
+    if not value:
+        return []
+    attachments = value if isinstance(value, list) else [value]
+    images = []
+    for part in attachments:
+        if isinstance(part, dict):
+            token = part.get('file_token') or part.get('fileToken') or part.get('token')
+            images.append({'token': token, 'name': part.get('name'), 'size': part.get('size')})
+        elif isinstance(part, str) and re.fullmatch('[A-Za-z0-9_-]+', part):
+            images.append({'token': part})
+        else:
+            images.append({'token': None})
+    return images
+
+
+def task_from_record(source, id_, rec):
+    release = text(rec['发布状态']) or '草稿'
+    title_field, detail_field = ('阶段/任务', '进度说明') if source == '研发' else ('问题描述', '备注')
+    title = text(rec[title_field])
+    if not title and release != '已发布':
+        return None
+    route = text(rec[ASSIGN])
+    people = rec['发布人']
+    publisher = ''
+    if isinstance(people, list) and len(people) == 1 and isinstance(people[0], dict):
+        identifier = people[0].get('id')
+        if isinstance(identifier, str):
+            publisher = identifier.strip()
+    value = rec['发布时间']
+    stamp = str(value).strip() if type(value) in (str, int, float) else ''
+    business = {k: rec[k] for k in SOURCE_FIELDS[source] if k not in RELEASE_FIELDS}
+    if source == '测试':
+        business['图片'] = image_metadata(business['图片'])
+    serialized = json.dumps(business, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    digest = hashlib.sha256(serialized.encode('utf-8')).hexdigest()
+    review = []
+    link = PROFILE.get('links', {}).get(source, '')
+    if source == '研发':
+        area, acceptance = text(rec['所属模块']), text(rec['验收标准'])
+        state = text(rec['状态'])
+        if route == ACCEPT:
+            if state == '延期':
+                review.append('延期')
+        else:
+            if state not in ('未开始', ''):
+                review.append(state)
+            if not state and not route and release != '已发布':
+                review.append('未填状态')
+            if rec['责任人']:
+                review.append('已有责任人')
+            if not route and text(rec['依赖']):
+                review.append('有依赖需核对')
+            if route != '仅设计' and (area == '部署运维' or '现场' in title):
+                review.append('现场或运维事项')
+        notes = {key: text(rec[key]) for key in ('依赖', '进度说明', '版本号') if rec[key]}
+    else:
+        area, acceptance = text(rec['类型']), ''
+        state = text(rec['验收状态'])
+        if (state != '待解决' and (route != ACCEPT or state == '暂不')
+                and not (release == '已发布' and not state)):
+            review.append(state or '未填验收状态')
+        if not review and not route and text(rec['研发回复']):
+            review.append('已有研发回复，先核对')
+        notes = {key: text(rec[key]) for key in ('研发回复', '备注') if rec[key]}
+        if business['图片']:
+            # Identity is used for the local edit digest, never passed to the model.
+            notes['图片'] = [{k: v for k, v in image.items() if k in ('name', 'size')}
+                             for image in business['图片']]
+    if not title:
+        review.append('缺少任务标题' if source == '研发' else '缺少问题描述')
+    return Task(source, id_, title, state, area, '、'.join(review), acceptance, link, route,
+                json.dumps(notes, ensure_ascii=False), release=release, stamp=stamp, publisher=publisher,
+                progress=text(rec['Codex 执行状态']), session=text(rec['Codex 会话']), digest=digest,
+                immediate=bool(route) and immediate_requested(rec[title_field], rec[detail_field]))
+
+
+def fetch(read=lark, *, targets=None):
+    if targets is None:
+        targets = resolve_targets()
+    if not set(targets).issubset(SOURCE_FIELDS):
+        raise ValueError('无法识别的飞书任务来源。')
+    items = []
+    for source, (base, table) in targets.items():
+        for id_, rec in rows(read, base, table, SOURCE_FIELDS[source]):
+            task = task_from_record(source, id_, rec)
+            if task is not None:
+                items.append(task)
+    return items
+
+
+def main():
+    parser = argparse.ArgumentParser(description='只读核对飞书研发任务和测试问题，不派单、不回写。')
+    parser.add_argument('--all', action='store_true', help='也列出在途、已处理及待确认项')
+    parser.add_argument('--json', action='store_true', help='按 JSON 输出')
+    args = parser.parse_args()
+    items = fetch()
+    selected = [item for item in items if args.all or item.route or item.release == '已发布']
+    if args.json:
+        print(json.dumps([asdict(t) for t in selected], ensure_ascii=False, indent=2))
+        return
+    print(f'共 {len(items)} 条有效记录，评审、设计或开发 {sum(t.ready for t in items)} 条，'
+          f'提交验收 {sum(t.for_check for t in items)} 条。本次只预览。')
+    for task in selected:
+        label = task.release + ' · ' + (task.route or ('默认只读评审' if task.published else '未派单'))
+        if task.release == '已发布' and not task.published:
+            label += ' · 缺少发布时间或唯一发布人'
+        if task.review:
+            label += ' · ' + task.review
+        print(f'[{task.source} · {label}] {task.id}  {task.title}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f'无法生成完整清单。{exc}', file=sys.stderr)
+        sys.exit(1)

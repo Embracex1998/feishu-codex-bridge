@@ -1,0 +1,33 @@
+name: Windows tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Reject tracked private configuration and runtime state
+        shell: pwsh
+        run: |
+          $ignored = @(git ls-files -ci --exclude-standard)
+          if ($LASTEXITCODE -ne 0 -or $ignored.Count) {
+            throw 'A local configuration or runtime file is tracked. Check the Git index.'
+          }
+      - name: Run offline regression tests
+        run: python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"
+      - name: Check Windows PowerShell syntax
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'scripts/feishu_dispatch.ps1').Path, [ref]$null, [ref]$errors)
+          if ($errors) { throw ($errors -join [Environment]::NewLine) }
