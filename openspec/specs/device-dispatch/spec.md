@@ -1,10 +1,10 @@
-# Spec Delta
+# device-dispatch Specification
 
 ## Purpose
 
 由唯一协调端负责飞书读写和发布复核。执行设备主动报告可用 Agent 与名额，按可选的设备和 Agent 指派领取任务，并保留可追溯的进度和异常记录。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 定向和能力匹配
 
@@ -51,7 +51,7 @@
 #### Scenario: 运行回执
 
 - **WHEN** 设备反馈进展或终态
-- **THEN** 协调端检查设备、版本和领取凭据，拒绝过期和冒名回执，仅写两列
+- **THEN** 协调端检查设备、版本和领取凭据，拒绝过期和冒名回执，进度只写执行状态和会话两列
 
 #### Scenario: 网络隔离
 

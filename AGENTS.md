@@ -25,6 +25,13 @@
 
 - 同一仓库的多个目录组件共享引用。用精确任务分支和可达提交核对进度，不能仅凭任务编号判定合并。回归见 `scripts/test_git_progress.py`。
 - 稀疏工作树复用前核对范围和固定版本，避免在已扩大范围的检出中运行。回归见 `scripts/test_mapped_sessions.py`。
+- 映射可能被扫描器和执行端分别绑定。确认草稿时也要核对没有飞书配置的独立执行端，保存前复查并发初始化。见 `scripts/test_bridge_mapping.py`。
+- 回写业务空列时先保存本机凭据，回读必须同时匹配预期摘要、空白旧值和唯一变更事件。超时只能核对，不能重放。见 `scripts/test_bridge_autofill.py`。
+- 预约过期可以重选设备，已开工且失联则保留原凭据。核对重复发布时要覆盖首轮尚未结束的情形。见 `scripts/test_bridge_fleet.py` 和 `scripts/test_bridge_delivery.py`。
+- ACP 有些客户端会在加载配置后才报告最终模型。指定模型时等会话选项确认一致再发任务，不把认证方式列表视为已登录。见 `scripts/test_bridge_acp.py` 和 `scripts/test_opencode_local.py`。
+- Windows 下校验单处文本替换要保留 BOM 与原有换行。Git 空白检查识别 CRLF 后还要逐字节核对最终内容。见 `scripts/test_bridge_policy.py`。
+- 启停依赖进程锁及项目身份，不按保存的 PID 杀进程。登录项测试只写临时目录。跨平台验证见 `scripts/test_bridge_platform.py`。
+- 真实客户端即使不发起对话，也可能在后台查询插件更新。离线联调共用 `scripts/fixtures/local_clients.py`，隔离用户目录、模型地址和 Git 传输。回归见 `scripts/test_task_sessions.py`。
 
 ## 合并前验证
 
@@ -32,6 +39,7 @@
 python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"
 python -B -X utf8 scripts/maintain_agents.py --check
 npx --yes @fission-ai/openspec@2.4.1 validate --all --strict --no-interactive
+npx --yes @fission-ai/openspec@2.4.1 validate --archived --strict --no-interactive
 git diff --check
 git ls-files -ci --exclude-standard
 ```
@@ -41,5 +49,11 @@ git ls-files -ci --exclude-standard
 ## 主规范索引
 
 <!-- openspec-index:start -->
-尚无已归档规范。
+- [agent-sessions](openspec/specs/agent-sessions/spec.md) · 2 项需求 · 4 个场景 · `69363b467691`
+- [device-dispatch](openspec/specs/device-dispatch/spec.md) · 3 项需求 · 8 个场景 · `083e6ae4ebf1`
+- [host-runtime](openspec/specs/host-runtime/spec.md) · 2 项需求 · 4 个场景 · `9b339a666e9e`
+- [project-guidance](openspec/specs/project-guidance/spec.md) · 2 项需求 · 3 个场景 · `945babe6bfc2`
+- [project-mapping](openspec/specs/project-mapping/spec.md) · 2 项需求 · 4 个场景 · `6d3f852b2e52`
+- [row-completion](openspec/specs/row-completion/spec.md) · 2 项需求 · 5 个场景 · `2887eff8a400`
+- [task-policy](openspec/specs/task-policy/spec.md) · 2 项需求 · 4 个场景 · `8d2e055eeaa9`
 <!-- openspec-index:end -->

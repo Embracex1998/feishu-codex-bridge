@@ -18,6 +18,7 @@
 ### New Capabilities
 
 - `project-guidance` 维护可再生成的协作说明和验收证据。
+- `project-mapping` 纳入已合并的自动扫描映射，明确派单名称、组件范围与执行授权之间的关系。
 - `task-policy` 独立判定建议、项目授权和实际变更。
 - `row-completion` 经核对后补齐已发布行，避免覆盖和重复派单。
 - `device-dispatch` 绑定设备及执行者，防止重放与错派。

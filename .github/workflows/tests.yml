@@ -19,6 +19,7 @@ jobs:
         with:
           node-version: '24'
       - run: npx --yes @fission-ai/openspec@2.4.1 validate --all --strict --no-interactive
+      - run: npx --yes @fission-ai/openspec@2.4.1 validate --archived --strict --no-interactive
       - run: python3 -B -X utf8 scripts/maintain_agents.py --check
   tests:
     strategy:
