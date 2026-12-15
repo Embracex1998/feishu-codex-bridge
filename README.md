@@ -20,9 +20,10 @@
 
 例如在 `阶段/任务` 填写“按月导出工单”。启用 [autoFill](docs/AI补全与任务分配.md) 后，桥接会在原行补齐任务目标、使用场景、用户故事、建议优先级、验收标准、实现建议、边界情况、风险提示和测试建议。已有内容会保留。列名和填写要求由项目定义，发布人、负责人、执行授权、指派和回执不交给模型填写。
 
-已有项目将[示例](examples/auto-fill.json)的 `autoFill` 合入本机配置，按说明准备列后可只预览一行。将 `recExample` 换为实际记录 ID。预览调用模型，不写表。
+已有项目将[示例](examples/auto-fill.json)的 `autoFill` 合入本机配置，按本表实际列名和类型调整。第一条命令仅读表头，核对必需列与补全配置。检查通过后可用第二条命令预览一行，将 `recExample` 换为实际记录 ID。预览调用模型，不写表。首次开启补全会保留已领取发布的原会话和进度。
 
 ```text
+python -B -X utf8 scripts/feishu_tasks.py --check-fields --json
 python -B -X utf8 scripts/feishu_tasks.py --record recExample --fill --json
 ```
 

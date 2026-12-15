@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime
 import json
 import logging
@@ -194,6 +195,19 @@ def revision(cfg, task, read=lark):
             last_edit = max(last_edit, rev)
             if task.cells and len(edits) < 2:
                 edits.append(item['field_changes'])
+    return None
+
+
+def progress_record(cfg, task, state):
+    """The pre-fill digest may only select existing evidence. It never authorizes a new turn."""
+    if (not task.published or task.publisher != cfg['publisher'] or not state.get('sent')
+            or state.get('pending') or state.get('done_stamp') != task.stamp):
+        return None
+    if state.get('digest') == task.digest:
+        return task
+    if (task.prior_digest and state.get('digest') == task.prior_digest
+            and revision(cfg, task) == (state['sent'], 0)):
+        return replace(task, digest=task.prior_digest)
     return None
 
 
@@ -629,10 +643,9 @@ class Monitor:
                 self.ledger[key].pop('observed', None)
             return
         state = self.ledger.setdefault(key, {})
-        if (not self.broker and key not in self.jobs and state.get('sent') and state.get('digest') == task.digest
-                and state.get('done_stamp') == task.stamp):
+        if not self.broker and key not in self.jobs and (claimed := progress_record(self.cfg, task, state)):
             try:
-                status = '' if task.for_check else self.progress.describe(task, state)
+                status = '' if task.for_check else self.progress.describe(claimed, state)
             except (KeyError, ValueError, OSError, RuntimeError):
                 self.progress_errors += 1
                 LOG.warning('Git progress unavailable for %s, keeping last status', key)
@@ -640,6 +653,12 @@ class Monitor:
             update(self.cfg, task, status or state['result'], state['thread'])
             return
         rev = revision(self.cfg, task)
+        if self.broker and task.prior_digest and rev and not rev[1]:
+            prior = token(replace(task, digest=task.prior_digest), rev)
+            if self.broker.preserve_prior_claim(prior):
+                message, tid = self.broker.status(prior)
+                update(self.cfg, task, message, tid or '')
+                return
         if self.broker and (not rev or state.get('verified') != token(task, rev)):
             self.broker.retire(key, token(task, rev) if rev else None)
         if rev:
@@ -840,10 +859,8 @@ def main():
             ledger = load(HOME / 'ledger.json')
             for task in items:
                 state = ledger.get(task.source + '/' + task.id, {})
-                if (task.published and task.publisher == cfg['publisher'] and state.get('sent')
-                        and not state.get('pending') and state.get('digest') == task.digest
-                        and state.get('done_stamp') == task.stamp):
-                    print(task.id, progress.describe(task, state) or state['result'])
+                if claimed := progress_record(cfg, task, state):
+                    print(task.id, progress.describe(claimed, state) or state['result'])
     else:
         handler = RotatingFileHandler(HOME / 'dispatch.log', maxBytes=512000,
                                       backupCount=2, encoding='utf-8')

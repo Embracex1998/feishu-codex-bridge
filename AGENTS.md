@@ -27,6 +27,7 @@
 - 稀疏工作树复用前核对范围和固定版本，避免在已扩大范围的检出中运行。回归见 `scripts/test_mapped_sessions.py`。
 - 映射可能被扫描器和执行端分别绑定。确认草稿时也要核对没有飞书配置的独立执行端，保存前复查并发初始化。见 `scripts/test_bridge_mapping.py`。
 - 回写业务空列时先保存本机凭据，回读必须同时匹配预期摘要、空白旧值和唯一变更事件。超时只能核对，不能重放。见 `scripts/test_bridge_autofill.py`。
+- 首次启用补全要用模拟记录验证已领取任务不会再次派发。原始摘要只能用于核对原版本的回执。空单元格无法说明列类型，使用 `--check-fields` 核实元数据。回归见 `scripts/test_bridge_fields.py` 和 `scripts/test_bridge_delivery.py`。
 - 预约过期可以重选设备，已开工且失联则保留原凭据。核对重复发布时要覆盖首轮尚未结束的情形。见 `scripts/test_bridge_fleet.py` 和 `scripts/test_bridge_delivery.py`。
 - ACP 有些客户端会在加载配置后才报告最终模型。指定模型时等会话选项确认一致再发任务，不把认证方式列表视为已登录。见 `scripts/test_bridge_acp.py` 和 `scripts/test_opencode_local.py`。
 - Windows 下校验单处文本替换要保留 BOM 与原有换行。Git 空白检查识别 CRLF 后还要逐字节核对最终内容。见 `scripts/test_bridge_policy.py`。
@@ -53,7 +54,7 @@ git ls-files -ci --exclude-standard
 - [device-dispatch](openspec/specs/device-dispatch/spec.md) · 3 项需求 · 8 个场景 · `083e6ae4ebf1`
 - [host-runtime](openspec/specs/host-runtime/spec.md) · 2 项需求 · 4 个场景 · `9b339a666e9e`
 - [project-guidance](openspec/specs/project-guidance/spec.md) · 2 项需求 · 3 个场景 · `945babe6bfc2`
-- [project-mapping](openspec/specs/project-mapping/spec.md) · 2 项需求 · 4 个场景 · `6d3f852b2e52`
-- [row-completion](openspec/specs/row-completion/spec.md) · 2 项需求 · 5 个场景 · `2887eff8a400`
+- [project-mapping](openspec/specs/project-mapping/spec.md) · 3 项需求 · 6 个场景 · `945443400c13`
+- [row-completion](openspec/specs/row-completion/spec.md) · 4 项需求 · 10 个场景 · `15f864e0eddb`
 - [task-policy](openspec/specs/task-policy/spec.md) · 2 项需求 · 4 个场景 · `8d2e055eeaa9`
 <!-- openspec-index:end -->

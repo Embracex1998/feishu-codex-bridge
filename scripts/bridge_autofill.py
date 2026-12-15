@@ -14,13 +14,12 @@ PROTECTED = re.compile(
     r'研发回复|进度说明|备注|阶段[/／]?任务|问题描述|凭证|密钥|令牌|密码|权限|'
     r'assignee|publisher|status|owner|secret|token|password|^fld[a-z0-9]+$', re.I)
 UNSAFE = re.compile(r'立即执行|确认发布|提交验收|无需审批|已验收|已上线|已部署|已合并|@|://|[\x00-\x1f\x7f]')
-BASIC = ('所属模块', '类型')
 
 
 def validate(config):
     if not isinstance(config, dict) or not config or set(config) - {'研发', '测试'}:
         raise ValueError('autoFill 需要按研发或测试配置可补齐的业务列。')
-    for columns in config.values():
+    for source, columns in config.items():
         if not isinstance(columns, dict) or not 1 <= len(columns) <= 24:
             raise ValueError('每张表允许补齐 1 到 24 列。')
         for name, rule in columns.items():
@@ -28,14 +27,31 @@ def validate(config):
                     or PROTECTED.search(''.join(name.split()))):
                 raise ValueError('补全列不允许使用发布、授权、指派、人员或其他受保护字段。')
             if isinstance(rule, str):
-                if name in BASIC or not rule.strip() or len(rule) > 240:
-                    raise ValueError('文本列需要简要填写要求，模块和类型需要已有单选项。')
+                if (name == '所属模块' or name == '类型' and source != '测试'
+                        or not rule.strip() or len(rule) > 240):
+                    raise ValueError('文本列需要简要填写要求。所属模块需要已有单选项，文本类型列用于测试表。')
             elif (not isinstance(rule, dict) or set(rule) != {'prompt', 'choices'}
                   or not isinstance(rule['prompt'], str) or not rule['prompt'].strip() or len(rule['prompt']) > 240
                   or not isinstance(rule['choices'], list) or not 1 <= len(rule['choices']) <= 64
                   or not all(mapping_text(choice) and not UNSAFE.search(choice) for choice in rule['choices'])
                   or len(set(rule['choices'])) != len(rule['choices'])):
                 raise ValueError('单选列需要填写要求和不重复的已有选项。')
+
+
+def field_problem(name, rule, column):
+    """Validate metadata, including cells with no value from which a type could be inferred."""
+    if isinstance(rule, str):
+        return '' if column.get('type') == 'text' else f'{name} 需要纯文本列'
+    if column.get('type') != 'select' or column.get('multiple') is not False:
+        return f'{name} 需要单选列'
+    options = column.get('options')
+    if not isinstance(options, list) or not all(isinstance(o, dict) and isinstance(o.get('name'), str)
+                                                 for o in options):
+        return f'{name} 缺少有效的选项清单'
+    names = [option['name'] for option in options]
+    if any(names.count(value) != 1 for value in rule['choices']):
+        return f'{name} 的候选项缺失或重名'
+    return ''
 
 
 def cell(value):

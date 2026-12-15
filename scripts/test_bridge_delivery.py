@@ -106,6 +106,41 @@ class Delivery(SimulatedSource):
     def state(self, key):
         return sessions.restore(self.home / 'trees' / ('bridge-task-' + key.lower()))
 
+    def test_enable_completion_preserves_finished_fleet_release(self):
+        self.start_server()
+        self.publish('recOld', TITLE, **{'指定电脑': B, '指定 Agent': CODEX})
+        self.scan()
+        self.scan()
+        self.work(self.worker(B))
+        row = dict(self.row('recOld'))
+        self.assertIn('评审结束', row['Codex 执行状态'])
+        self.profile['autoFill'] = {'研发': COLUMNS}
+        self.restart()
+        self.writes.clear()
+        with patch('bridge_mapping_ai._ask', return_value=GENERATED) as ask:
+            self.scan()
+            self.scan()
+            ask.assert_not_called()
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.row('recOld'), row)
+        self.assertEqual(len(LocalCodex.calls), 1)
+        self.assertEqual(self.monitor.broker.active()[0]['stage'], 'done')
+
+    def test_enable_completion_retires_unstarted_fleet_offer(self):
+        self.publish('recWaiting', TITLE, **{'指定电脑': B})
+        self.scan()
+        self.scan()
+        self.assertEqual(self.monitor.broker.active()[0]['stage'], 'waiting')
+        self.profile['autoFill'] = {'研发': COLUMNS}
+        self.restart()
+        with patch('bridge_mapping_ai._ask', return_value=GENERATED) as ask:
+            self.scan()
+            self.scan()
+            ask.assert_not_called()
+        self.assertIn('重新发布', self.row('recWaiting')['Codex 执行状态'])
+        self.assertFalse(self.monitor.broker.active())
+        self.assertFalse(LocalCodex.calls)
+
     def test_two_devices_one_table_both_protocols_autofill_and_restart(self):
         self.profile['autoFill'] = {'研发': COLUMNS}
         self.restart()

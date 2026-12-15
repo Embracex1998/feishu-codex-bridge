@@ -289,6 +289,19 @@ class DispatchFleet(unittest.TestCase):
         self.now += ONLINE
         self.assertEqual(self.broker.devices_status()[A], dict(online=False, busy=1, free=0, agents={}))
 
+    def test_client_releases_response_even_when_body_is_rejected(self):
+        client = Client(client_options(self.root, B, 9876), self.broker.contract)
+        for status, error in ((400, Refused), (403, Refused), (409, Refused), (503, OSError)):
+            with self.subTest(status=status), patch('bridge_transport.http.client.HTTPConnection') as factory:
+                connection = factory.return_value
+                response = connection.getresponse.return_value
+                response.status = status
+                with self.assertRaises(error):
+                    client.call('claim')
+                response.read.assert_not_called()
+                response.close.assert_called_once_with()
+                connection.close.assert_called_once_with()
+
     def test_loopback_uses_real_transport_and_mismatched_credentials_fail(self):
         self.submit(replace(self.task, device=B))
         with serving(self.broker, {'port': 0}) as port:

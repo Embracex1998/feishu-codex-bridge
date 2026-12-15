@@ -31,6 +31,7 @@ class SimulatedSource(unittest.TestCase):
         self.profile = dict(project=str(self.home), targets=TARGETS)
         self.cfg = dict(self.profile, publisher='ou_test', since=1, accept='batch', pins={'index': 'a' * 40})
         self.rows, self.history, self.writes = {}, {}, []
+        self.schemas = {}
         self.profile_path = self.home / 'bridge.local.json'
         self.enterContext(patch.object(scanner, 'HOME', self.home))
         self.enterContext(patch.object(scanner, 'PROFILE_FILE', self.profile_path))
@@ -70,6 +71,18 @@ class SimulatedSource(unittest.TestCase):
         entries = self.history[key]
         entries.insert(0, dict(rev=len(entries) + 10, create_time=1704067200, field_changes=changes))
 
+    def schema(self, source):
+        rules = self.profile.get('autoFill', {}).get(source, {})
+        columns = []
+        for name in tasks.fields(source):
+            rule = rules.get(name)
+            if isinstance(rule, dict):
+                columns.append(dict(name=name, type='select', multiple=False,
+                                    options=[dict(name=value) for value in rule['choices']]))
+            else:
+                columns.append(dict(name=name, type='text'))
+        return columns
+
     def api(self, domain, command, *args):
         def arg(key):
             return args[args.index(key) + 1]
@@ -79,6 +92,9 @@ class SimulatedSource(unittest.TestCase):
             return {'record': dict(record_id=record, last_modified_by={'id': self.editor})}
         self.assertEqual(domain, 'base')
         source, = [s for s, (b, t) in TARGETS.items() if b == arg('--base-token') and t == arg('--table-id')]
+        if command == '+field-list':
+            columns = self.schemas.get(source, self.schema(source))
+            return deepcopy(dict(fields=columns, total=len(columns)))
         if command == '+record-list':
             columns = [args[i + 1] for i, k in enumerate(args) if k == '--field-id']
             ids = [k for k, (s, _) in self.rows.items() if s == source]
