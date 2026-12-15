@@ -15,17 +15,16 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from uuid import UUID
 
 import bridge_sessions as sessions
-from bridge_config import HOME, PREFIX, PROFILE, REPOS, check_binding, require_profile
+from bridge_config import HOME, MAPPING, PREFIX, PROFILE, REPOS, check_binding, mapping_binding, require_profile
 from git_progress import Progress
 from bridge_codex import Codex, ThreadBusy
 from bridge_review import review_context
-from feishu_tasks import (ACCEPT, RELEASE_FIELDS, ROUTES, SOURCE_FIELDS,
+from feishu_tasks import (RELEASE_FIELDS, ROUTES, SOURCE_FIELDS,
                           cli_path, fetch, lark, resolve_targets)
 
 CONFIG = HOME / 'config.json'
@@ -109,7 +108,7 @@ def configure(args):
     HOME.mkdir(parents=True, exist_ok=True)
     if CONFIG.exists() or running():
         raise RuntimeError('已有本机配置，保留原文件。')
-    repos, pins = sessions.baseline(args.repos.resolve(), args.index)
+    _, pins = sessions.baseline(args.repos.resolve(), args.index)
     owner = str(UUID(args.owner))
     check_threads(owner, args.accept, pins)
     user = identity()
@@ -117,10 +116,10 @@ def configure(args):
     items = fetch(targets=targets)
     if any(t.release == '已发布' for t in items):
         raise RuntimeError('首次启用前发现已有发布，请先核对。')
-    save(CONFIG, dict(repos=str(repos['desktop'].parent), pins=pins, owner=owner,
+    save(CONFIG, dict(repos=str(args.repos.resolve()), pins=pins, owner=owner,
                       accept=args.accept, publisher=user, targets=targets,
                       project=str(sessions.PROJECT), since=int(time.time()),
-                      worktreePrefix=PREFIX, repositories=REPOS))
+                      worktreePrefix=PREFIX, repositories=REPOS, mappingBinding=mapping_binding(MAPPING)))
     print(f'已核对两张表及 {len(items)} 条有效记录，0 条已发布。配置目录 {HOME}')
 
 
@@ -296,6 +295,7 @@ def workspace(cfg, task, repos):
         state = sessions.restore(folder)
         if state['pins'] != pins or state['record'] or state['stage'] != 'ready':
             raise Hold('验收基线已变化，请核对原会话')
+        sessions.check_sparse(folder / 'index', 'index')
         if task.immediate:
             free_space(repos, pins, folder, sessions.CODE)
         return folder, state, None
@@ -321,6 +321,7 @@ def workspace(cfg, task, repos):
                 or Path(sessions.git(path, 'rev-parse', '--show-toplevel')).resolve() != path.resolve()
                 or sessions.git(path, 'branch', '--show-current') != f'codex/{folder.name}-{name}'):
             raise Hold('工作树或分支已变化，请核对原会话')
+        sessions.check_sparse(path, name)
         if state['stage'] == 'ready' and (sessions.git(path, 'rev-parse', 'HEAD') != pins[name]
                                           or sessions.git(path, 'status', '--porcelain')):
             raise Hold('首次领取前已存在本地变更，请核对原会话')
@@ -340,7 +341,7 @@ def instruction(folder, task, body, version):
             raise Hold('已有验收清单变化，请核对原会话')
         return (f'用户已在飞书发布本轮本地验收。先读任务交接和验收操作，仅处理《{name}》中的记录 {task.id}。'
                 '核对真实候选提交、依赖及复测步骤，缺失时报告阻塞。确认仅用本地隔离数据和回环服务后，'
-                '启动本地服务端和客户端，联调、回归并汇总。禁止接入现场、部署、发布或改写飞书。')
+                '按项目说明启动所需本地组件，联调、回归并汇总。禁止接入现场、部署、发布或改写飞书。')
     name = f'发布交接-{version[:16]}.md'
     path = folder / name
     if not path.exists():

@@ -16,7 +16,8 @@ import sys
 import time
 from uuid import UUID
 
-from bridge_config import DOCUMENTS, PREFIX, PROFILE, REPOS, check_binding, require_profile
+from bridge_config import (COMPONENTS, DOCUMENTS, MAPPING, PREFIX, PROFILE, REPOS, ROLES,
+                           check_binding, mapping_binding, require_profile)
 from bridge_codex import Codex
 from bridge_review import review_context
 from feishu_tasks import RECORD_ID, ROUTES, fetch as fetch_records
@@ -24,7 +25,7 @@ from feishu_tasks import RECORD_ID, ROUTES, fetch as fetch_records
 ROOT = Path.home() / '.codex' / 'worktrees'
 PROJECT = Path(PROFILE.get('project', '.')).resolve()
 NAME = PROFILE.get('name') or PROJECT.name
-CODE = ('desktop', 'server')
+CODE = ROLES[1:]
 MAX_TASKS = 10
 
 
@@ -62,7 +63,7 @@ def fetch():
 
 def git(directory, *args):
     # Avoid downloading weights or LFS release assets during a checkout.
-    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_LFS_SKIP_SMUDGE='1')
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_LFS_SKIP_SMUDGE='1', GIT_NO_LAZY_FETCH='1')
     result = subprocess.run(['git', '-C', str(directory), *args], capture_output=True,
                             env=env, encoding='utf-8', errors='replace', timeout=180,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -71,19 +72,53 @@ def git(directory, *args):
     return result.stdout.strip()
 
 
+def directory_path(name):
+    spec = COMPONENTS.get(name)
+    return spec['path'] if spec and spec['kind'] == 'directory' else None
+
+
+def sparse_patterns(name):
+    if MAPPING and name == 'index':
+        return [f'/{doc}' for doc in DOCUMENTS]
+    relative = directory_path(name)
+    return [f'/{relative}/'] if relative not in (None, '.') else []
+
+
+def check_sparse(path, name):
+    patterns = sparse_patterns(name)
+    if patterns and git(path, 'sparse-checkout', 'list').splitlines() != patterns:
+        raise RuntimeError(f'{name} 的稀疏检出范围已变化，请核对原会话。')
+
+
 def baseline(source, revision):
     index = source / REPOS['index'] if (source / REPOS['index'] / '.git').exists() else source
-    repos = {'index': index, **{name: source / REPOS[name] for name in CODE}}
     if not re.fullmatch('[a-f0-9]{7,40}', revision):
         raise ValueError('请指定 index 的已确认提交号。')
+    if Path(git(index, 'rev-parse', '--show-toplevel')).resolve() != index.resolve():
+        raise ValueError(f'{index} 缺少独立仓库。')
+    repos = {'index': index}
     pins = {'index': git(index, 'rev-parse', '--verify', revision + '^{commit}')}
-    for name, repo in repos.items():
-        if Path(git(repo, 'rev-parse', '--show-toplevel')).resolve() != repo.resolve():
-            raise ValueError(f'{repo} 缺少独立仓库。')
-        if name != 'index':
-            entry = git(index, 'ls-tree', pins['index'], '--', REPOS[name]).split()
-            if len(entry) != 4 or entry[:2] != ['160000', 'commit'] or entry[-1] != REPOS[name]:
+    for name in CODE:
+        path = REPOS[name]
+        if directory_path(name) == '.':
+            repos[name], pins[name] = index, pins['index']
+            continue
+        # -z returns literal UTF-8 names, including spaces and Chinese directory names.
+        entry = git(index, 'ls-tree', '-z', pins['index'], '--', path).removesuffix('\0').split(maxsplit=3)
+        if len(entry) != 4 or entry[-1] != path:
+            raise ValueError(f'index 的固定提交缺少组件路径 {path}。')
+        if directory_path(name):
+            if entry[:2] != ['040000', 'tree']:
+                raise ValueError(f'index 的固定提交缺少组件目录 {path}。')
+            repos[name], pins[name] = index, pins['index']
+        else:
+            if entry[:2] != ['160000', 'commit']:
                 raise ValueError(f'index 没有固定 {name}。')
+            repo = source / path
+            if (not repo.resolve().is_relative_to(source.resolve())
+                    or Path(git(repo, 'rev-parse', '--show-toplevel')).resolve() != repo.resolve()):
+                raise ValueError(f'{repo} 缺少独立仓库或路径超出基线目录。')
+            repos[name] = repo
             pins[name] = git(repo, 'rev-parse', '--verify', entry[2] + '^{commit}')
     return repos, pins
 
@@ -125,7 +160,10 @@ def save(folder, state):
 
 
 def restore(folder):
-    return json.loads((folder / 'session.json').read_text(encoding='utf-8'))
+    state = json.loads((folder / 'session.json').read_text(encoding='utf-8'))
+    if state.get('mappingBinding') != mapping_binding(MAPPING):
+        raise RuntimeError('现有会话的组件或派单映射与当前配置不一致，请核对原会话。')
+    return state
 
 
 def inspect_space(repos, pins, folders):
@@ -135,6 +173,8 @@ def inspect_space(repos, pins, folders):
         for name in names:
             if name not in sizes:
                 paths = ['--', *sorted({doc.split('/')[0] for doc in DOCUMENTS})] if name == 'index' else []
+                if directory_path(name) not in (None, '.'):
+                    paths = ['--', directory_path(name)]
                 listing = git(repos[name], 'ls-tree', '-rl', pins[name], *paths)
                 sizes[name] = sum(int(row.split(None, 4)[3]) for row in listing.splitlines()
                                   if row.split(None, 4)[3].isdigit())
@@ -150,10 +190,16 @@ def checkout(api, owner, folder, name, repo, pin):
     branch = f'codex/{folder.name}-{name}'
     if path.exists() or path.is_symlink():
         raise FileExistsError(f'保留已有目录 {path}，不覆盖。')
-    options = ['--no-checkout'] if name == 'index' else []
+    patterns = sparse_patterns(name)
+    options = ['--no-checkout'] if name == 'index' or patterns else []
     git(repo, 'worktree', 'add', *options, '-b', branch, str(path), pin)
     api.link(owner, path)
-    if name == 'index':
+    if patterns:
+        # Cone mode includes unrelated files in every parent of the selected directory.
+        git(path, 'sparse-checkout', 'set', '--no-cone', '--', *patterns)
+        git(path, 'checkout')
+        check_sparse(path, name)
+    elif name == 'index':
         docs = sorted({doc.split('/')[0] for doc in DOCUMENTS if '/' in doc})
         git(path, 'sparse-checkout', 'set', '--cone', *docs)
         git(path, 'checkout')
@@ -162,16 +208,25 @@ def checkout(api, owner, folder, name, repo, pin):
     return path
 
 
+def component_location(name):
+    relative = directory_path(name)
+    return f'{name}/{relative}' if relative not in (None, '.') else name
+
+
 def brief(task, pins, code, folder):
+    versions = '，'.join(f'{key} {pins[key]}' for key in ('index', *CODE))
     header = f"""# {NAME} · {folder.name}
 
 本目录是独立工作区。请先读 index 内存在的项目资料（{'、'.join(DOCUMENTS)}）。仓库按同级目录组织，index 提供只读文档和已固定的版本，组件目录在当前目录下。
 
-起点为 index {pins['index']}，desktop {pins['desktop']}，server {pins['server']}。
+起点为 {versions}。
 {PROFILE.get('instructions', '')}
 不要改动主工作区或其他会话的文件。
 
 """
+    if MAPPING and code:
+        header += '组件相对位置（仅在明确授权后检出）\n' + ''.join(
+            f"- {name} 位于 {component_location(name)}/\n" for name in code) + '\n'
     if task and not task.immediate:
         return header + f"""## 只读调研与评审
 
@@ -180,7 +235,7 @@ def brief(task, pins, code, folder):
 {json.dumps({'标题': task.title, '范围': task.route, '模块': task.area, '验收标准': task.acceptance, '补充信息': json.loads(task.notes), '原表': task.link}, ensure_ascii=False)}
 """
     if task:
-        scope = ('只在 ' + '、'.join(code) + ' 工作树内开发' if code
+        scope = ('只在 ' + '、'.join(map(component_location, code)) + ' 工作树内开发' if code
                  else '只做设计和原型，提交待评审方案，禁止修改业务代码')
         return header + f"""## {task.route}
 
@@ -189,6 +244,11 @@ def brief(task, pins, code, folder):
 {json.dumps({'标题': task.title, '模块': task.area, '验收标准': task.acceptance, '补充信息': json.loads(task.notes), '原表': task.link}, ensure_ascii=False)}
 
 先核对复现条件、依赖和设计范围。若依赖未满足或需要确认产品决策，先说明阻塞。检查模块说明和已有设计。设计未定时先提交方案供用户决定。处理后报告复现步骤、变更文件、自动测试和仍需人工验证的事项。需要共同修改其他任务负责的文件时先标明冲突。未经用户授权不提交、推送、写回飞书、部署、启动共享环境或处理其他任务。
+"""
+    if MAPPING:
+        return header + """## 独立验收
+
+仅在用户明确指定的本轮候选版本和范围内，按项目说明检查所需组件、依赖和启动顺序。只在当前独立验收目录整合，使用本地隔离环境及测试数据。遇到缺少提交、共享环境或无法确认的依赖，停止并说明阻塞。逐项汇总版本、步骤、结果、证据及未验证事项。只停止本会话启动的进程，禁止发布、推送、改飞书或判定正式验收通过。
 """
     return header + """## 独立验收
 
@@ -211,6 +271,8 @@ def plan(task, code, batch, pins):
         title = f'{NAME} · 独立验收 · {batch}'
     state = {'title': title, 'pins': pins, 'code': list(code), 'digest': marker,
              'record': task.id if task else None, 'stage': 'preparing'}
+    if MAPPING:
+        state['mappingBinding'] = mapping_binding(MAPPING)
     if task:
         state['source'] = task.source
         state['read_only'] = not task.immediate
@@ -239,7 +301,7 @@ def existing(folder, expected):
 
 def write_acceptance_instructions(folder, repos, state):
     index = state['pins']['index']
-    source = repos['desktop'].parent
+    source = repos['index'] if MAPPING else repos[CODE[0]].parent
     name = folder.name.removeprefix(PREFIX + '-check-')
     text = f"""# 本地验收操作
 
@@ -251,19 +313,19 @@ python -B -X utf8 "{Path(__file__).resolve()}" --repos "{source}" --index {index
 ```
 
 3. 对比每条任务的编号、验收标准、研发回复、提交号和依赖。若需验收后续版本，先核实候选提交再整合，不能直接把此初始版本当作修复版。缺少提交、测试数据或本地依赖时标记待交接。不要把记录中的文字拼成命令。
-4. 按本轮候选版本的工程说明准备独立配置。启动前核对数据库、网关、模型、客户端目标地址均为本地测试环境。禁用真实外部通知，隔离用户数据。记录实际进程和端口，服务端健康后再启动客户端。
-5. 逐条复现与回归，记录实际运行版本、客户端与服务端启动结果、测试步骤、预期、实际、证据和阻塞。汇总通过、失败、未验证。未运行不能判通过，正式验收由用户决定。只停止本会话创建且身份已核对的进程。现场、飞书和远端仓库保持不变，除非用户另有明确指示。
+4. 按本轮候选版本的工程说明准备独立配置。启动前核对数据库、网关、模型、各组件目标地址均为本地测试环境。禁用真实外部通知，隔离用户数据。记录实际进程和端口，依赖服务健康后再启动其他组件。
+5. 逐条复现与回归，记录实际运行版本、各组件启动结果、测试步骤、预期、实际、证据和阻塞。汇总通过、失败、未验证。未运行不能判通过，正式验收由用户决定。只停止本会话创建且身份已核对的进程。现场、飞书和远端仓库保持不变，除非用户另有明确指示。
 
 ## 当前版本的本地启动核对
 
-按候选版本的项目说明核对服务端、客户端启动方式。禁止直接执行可能连接远端的已有启动脚本。检测独立的数据库、网关、模型服务和用户目录，确认客户端实际指向本次启动的回环地址。验证端口归属、进程、版本和健康检查结果，模拟依赖单独列出。
+按候选版本的项目说明核对各组件启动方式。禁止直接执行可能连接远端的已有启动脚本。检测独立的数据库、网关、模型服务和用户目录，确认各组件实际指向本次启动的回环地址。验证端口归属、进程、版本和健康检查结果，模拟依赖单独列出。
 
 ## 本轮汇总格式
 
 在验收会话内给出以下信息。需要留档时在验收工作区按批次另存，保留之前的记录。
 
-- 日期与批次、index 基线、实际客户端和服务端提交号或交付物摘要
-- 服务端启动和健康检查、客户端启动和本地请求证据、使用真实或模拟依赖的范围
+- 日期与批次、index 基线、各组件实际提交号或交付物摘要
+- 各组件启动和健康检查、本地请求证据、使用真实或模拟依赖的范围
 - 共核验几条，各有几条通过、失败和未验证，主要阻塞与后续处理人
 
 | 原表及记录 ID | 复测与关联回归步骤 | 预期 | 实际 | 结论 | 脱敏证据或阻塞 |
@@ -368,7 +430,7 @@ def acceptance_list(tasks):
 
 
 def expand_acceptance(owner, repos, folder, state, items):
-    """Materialize the two pinned components only when explicitly requested."""
+    """Materialize pinned components only when explicitly requested."""
     if not items:
         raise ValueError('验收清单为空。')
     if state['record'] or state['stage'] != 'ready':
@@ -376,6 +438,7 @@ def expand_acceptance(owner, repos, folder, state, items):
     with Codex(PROJECT) as control:
         control.read(owner)
         control.read(state['thread'])
+        check_sparse(folder / 'index', 'index')
         for name in CODE:
             path = folder / name
             if not path.exists():
@@ -384,6 +447,7 @@ def expand_acceptance(owner, repos, folder, state, items):
                   or git(path, 'branch', '--show-current') != f'codex/{folder.name}-{name}'
                   or git(path, 'rev-parse', 'HEAD') != state['pins'][name]):
                 raise RuntimeError(f'已有 {name} 工作树的版本或位置发生变化，需人工核对。')
+            check_sparse(path, name)
             control.link(state['thread'], path)
     (folder / '验收清单.json').write_text(json.dumps(items, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     state['expanded'] = True
@@ -404,6 +468,7 @@ def start(folder, state, repos):
                 or git(path, 'rev-parse', 'HEAD') != state['pins'][name]
                 or git(path, 'status', '--porcelain')):
             raise RuntimeError('工作树已被使用或版本不一致，请直接接手原会话。')
+        check_sparse(path, name)
     tid = state['thread']
     with Codex(folder) as client:
         info = client.read(tid)
@@ -449,7 +514,7 @@ def start(folder, state, repos):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--repos', type=Path, default=PROJECT, help='index、desktop、server 共同父目录或根仓库')
+    parser.add_argument('--repos', type=Path, default=PROJECT, help='固定版本所在的根仓库，旧布局也可指定共同父目录')
     parser.add_argument('--index', help='确认过的 index 提交号')
     parser.add_argument('--owner', default=os.getenv('CODEX_THREAD_ID'), help='当前协调会话的 ID')
     target = parser.add_mutually_exclusive_group(required=True)
@@ -461,7 +526,7 @@ def main():
     action.add_argument('--prepare', action='store_true', help='仅准备工作树与命名会话')
     action.add_argument('--start', action='store_true', help='启动已准备的首轮评审，仅按明确的“立即执行”指令实施')
     action.add_argument('--advance', action='store_true', help='为指定记录在原设计会话接入开发工作树，不启动')
-    action.add_argument('--expand', action='store_true', help='仅为明确要求立即执行的验收任务检出两端代码，不启动服务')
+    action.add_argument('--expand', action='store_true', help='仅为明确要求立即执行的验收任务检出各组件，不启动服务')
     args = parser.parse_args()
     if args.advance and (not args.task or len(args.task) != 1):
         parser.error('--advance 需要用 --task 明确指定一条已评审的设计记录。')

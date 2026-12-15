@@ -14,6 +14,7 @@ from uuid import uuid4
 import bridge_sessions as sessions
 import bridge_review
 import feishu_dispatch as worker
+import feishu_tasks
 from feishu_tasks import ACCEPT
 from test_task_sessions import FakeCodex, item
 
@@ -91,6 +92,8 @@ class DispatchWorker(unittest.TestCase):
             return self.trees[directory]
         if args == ('status', '--porcelain'):
             return ' M existing.txt' if directory in self.dirty else ''
+        if args == ('sparse-checkout', 'list'):
+            return '\n'.join(sessions.sparse_patterns(directory.name))
         if args[0] in ('checkout', 'sparse-checkout'):
             return ''
         self.fail(f'Unexpected git call {args}')
@@ -165,6 +168,32 @@ class DispatchWorker(unittest.TestCase):
         self.assertEqual(set(self.trees), {sessions.destination(task, None) / 'index'})
         self.assertIn('客户端', LocalCodex.threads[result['thread']]['prompt'])
         self.assertTrue(LocalCodex.threads[result['thread']]['read_only'])
+
+    def test_custom_scope_advances_review_and_keeps_other_components_for_acceptance(self):
+        parts = {name: dict(name=name, path='apps/' + name, kind='directory', keywords=[word])
+                 for name, word in [('web', '页面'), ('api', '接口'), ('mobile', '手机端')]}
+        mapping = dict(components=parts, routes={'全栈开发': ['web', 'api'], '移动端开发': ['mobile']})
+        routes = {name: tuple(ids) for name, ids in mapping['routes'].items()}
+        for module in (worker, sessions, bridge_review, feishu_tasks):
+            self.enterContext(patch.multiple(module, MAPPING=mapping, ROUTES=routes))
+        self.enterContext(patch.multiple(sessions, CODE=tuple(parts), COMPONENTS=parts))
+        self.pins = self.cfg['pins'] = dict.fromkeys(['index', *parts], 'a' * 40)
+        self.repos = dict.fromkeys(self.pins, self.tmp / 'repos')
+        review = replace(self.task, title='修改页面和接口', route='', immediate=False)
+        first = self.execute(review)
+        folder = sessions.destination(review, None)
+        self.assertEqual(first['mode'], 'review')
+        self.assertEqual(set(self.trees), {folder / 'index'})
+        develop = replace(review, route='全栈开发', immediate=True, digest='b' * 64)
+        second = self.execute(develop, pub=12, previous=first['sent'])
+        self.assertEqual(first['thread'], second['thread'])
+        self.assertEqual(second['mode'], 'execute')
+        self.assertEqual(set(self.trees), {folder / name for name in ('index', 'web', 'api')})
+        self.assertIn('web/apps/web', (folder / '开发交接.md').read_text(encoding='utf-8'))
+        check, tid = self.prepare_acceptance()
+        accept = replace(self.task, route=ACCEPT, notes='{"备注":"候选版本 1.0，复测登录"}', digest='c' * 64)
+        self.assertEqual(self.execute(accept, pub=20)['thread'], tid)
+        self.assertTrue(all(check / name in self.trees for name in self.pins))
 
     def test_check_without_explicit_permission_never_expands_or_launches(self):
         folder, tid = self.prepare_acceptance()

@@ -11,9 +11,10 @@ import subprocess
 from urllib.parse import urlsplit
 
 import bridge_sessions as sessions
-from bridge_config import PREFIX, REPOS
+from bridge_config import COMPONENTS, PREFIX, REPOS
 
-LABELS = {'desktop': '客户端', 'server': '服务端', 'index': '索引'}
+LABELS = ({**{name: spec['name'] for name, spec in COMPONENTS.items()}, 'index': '索引'}
+          if COMPONENTS else {'desktop': '客户端', 'server': '服务端', 'index': '索引'})
 SHA = re.compile('[0-9a-f]{40}')
 
 
@@ -104,7 +105,16 @@ class Progress:
         self.cfg, self.repos = cfg, repos
         self.branches = options.get('branches', {})
         self.show_links = options.get('links', False)
+        # Directory worktrees and index share refs even when their sparse paths differ.
+        self.shared_root = {name for name, spec in COMPONENTS.items() if spec['kind'] == 'directory'}
+        if self.shared_root:
+            self.shared_root.add('index')
         self.reset()
+
+    def task_branch(self, name, ref, prefix):
+        if name in self.shared_root:
+            return ref == f'{prefix}-{name}'
+        return ref == prefix or ref.startswith(prefix + '-')
 
     def reset(self):
         # Cache per scan, including failed network calls. No cache across scans.
@@ -117,7 +127,7 @@ class Progress:
         if name not in self.remotes:
             self.remotes[name] = None
             project = Path(self.cfg['project'])
-            repo = project if name == 'index' else project / REPOS[name]
+            repo = project if name == 'index' or name in self.shared_root else project / REPOS[name]
             base = project_url(git(repo, 'remote', 'get-url', 'origin'))
             # The baseline origin may be a local staging repository. Only the
             # business project's remote can establish a push or a remote merge.
@@ -146,8 +156,11 @@ class Progress:
             if not path.is_absolute() or location.startswith(('//', '\\\\')) or not path.is_dir():
                 self.integration[name] = []
             else:
-                candidates = heads(git(repo, 'for-each-ref', '--format=%(objectname)%09%(refname)',
-                                       f'refs/heads/codex/{PREFIX}-task-*'))
+                # A matching record in a merge subject cannot identify which sibling was rebased.
+                candidates = {}
+                if name not in self.shared_root:
+                    candidates = heads(git(repo, 'for-each-ref', '--format=%(objectname)%09%(refname)',
+                                           f'refs/heads/codex/{PREFIX}-task-*'))
                 available = heads(git(path, 'for-each-ref', '--format=%(objectname)%09%(refname)',
                                       *('refs/heads/' + b for b in self.branches[name])))
                 rows = []
@@ -162,7 +175,8 @@ class Progress:
         for branch, merge, parents, when, subject, candidates in self.integration[name]:
             if sha in parents:
                 return branch, merge
-            if not re.search(r'(?<![A-Za-z0-9])' + re.escape(record) + r'(?![A-Za-z0-9])', subject, re.I):
+            if (not candidates or
+                    not re.search(r'(?<![A-Za-z0-9])' + re.escape(record) + r'(?![A-Za-z0-9])', subject, re.I)):
                 continue
             if (any(ref.startswith(prefix + '-') and tip in parents for ref, tip in candidates.items())
                     and int(git(self.repos[name], 'show', '-s', '--format=%ct', sha)) <= when):
@@ -177,7 +191,7 @@ class Progress:
             self.registry[name] = worktrees(git(self.repos[name], 'worktree', 'list', '--porcelain', '-z'))
         branch, sha = self.registry[name].get(path.resolve(), ('', ''))
         prefix = f'codex/{PREFIX}-task-' + record.lower()
-        if not (branch == prefix or branch.startswith(prefix + '-')) or sha == pin:
+        if not self.task_branch(name, branch, prefix) or sha == pin:
             return None
         if not git(self.repos[name], 'merge-base', '--is-ancestor', pin, sha):
             return None
@@ -198,7 +212,7 @@ class Progress:
                 return Evidence(name, merge, '已合并', branch_name, f'{base}/-/commit/{merge}')
             return Evidence(name, merge, '本地已合并，远端待核对', branch_name)
         if any(self.contains(name, sha, tip) for ref, tip in refs.items()
-               if ref == prefix or ref.startswith(prefix + '-')):
+               if self.task_branch(name, ref, prefix)):
             return Evidence(name, sha, '已推送，合并待核对' if unknown else '已推送', link=link)
         return Evidence(name, sha, '已提交，远端待核对' if unknown else '本地已提交')
 

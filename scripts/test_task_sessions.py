@@ -642,8 +642,8 @@ class AppServerMessages(unittest.TestCase):
         api.call = Mock(side_effect=[{'data': [child, sibling], 'nextCursor': 'next'},
                                      {'data': [want], 'nextCursor': None}])
         self.assertEqual(api.project_for(root), 'root')
-        for rows in ([child, sibling], [want, project('ambiguous', root)]):
-            api.call = Mock(return_value={'data': rows, 'nextCursor': None})
+        for projects in ([child, sibling], [want, project('ambiguous', root)]):
+            api.call = Mock(return_value={'data': projects, 'nextCursor': None})
             self.assertRaises(RuntimeError, api.project_for, root)
 
     def test_finish_can_arrive_early_with_other_unrelated_packets(self):
