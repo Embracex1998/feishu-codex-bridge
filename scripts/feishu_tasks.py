@@ -15,6 +15,7 @@ from typing import Callable
 
 from bridge_config import MAPPING, PROFILE, ROUTES, require_profile
 from bridge_suggest import task_suggestion
+from bridge_policy import decide
 
 ASSIGN = 'Codex 派单'
 ACCEPT = '提交验收'
@@ -273,10 +274,13 @@ def main():
     scope.add_argument('--record', help='仅预览指定记录 ID，可查看草稿')
     parser.add_argument('--ai', action='store_true',
                         help='配合 --record，将该条未派单任务的标题、模块、说明与映射交给 Codex 推荐范围')
+    parser.add_argument('--decision', action='store_true', help='配合 --record 按 taskPolicy 预览处理建议，可能请求模型')
     parser.add_argument('--json', action='store_true', help='按 JSON 输出')
     args = parser.parse_args()
     if args.ai and not (args.record and MAPPING):
         parser.error('--ai 需要已确认的项目映射和 --record 记录 ID。')
+    if args.decision and (not args.record or 'taskPolicy' not in PROFILE):
+        parser.error('--decision 需要 taskPolicy 和 --record 记录 ID。')
     if args.record is not None and not RECORD_ID.fullmatch(args.record):
         parser.error('--record 需要有效的记录 ID。')
     items = fetch()
@@ -286,8 +290,11 @@ def main():
             raise ValueError('记录不存在或无法唯一识别。')
     else:
         selected = [item for item in items if args.all or item.route or item.release == '已发布']
+    decision = decide(selected[0], PROFILE['taskPolicy'], ROUTES) if args.decision else None
     if args.json:
         rows = [asdict(t) for t in selected]
+        if decision:
+            rows[0]['decision'] = asdict(decision)
         if MAPPING:
             for row, task in zip(rows, selected):
                 row['suggestion'] = task_suggestion(task, MAPPING, ai=args.ai)
@@ -304,6 +311,8 @@ def main():
         if task.review:
             label += ' · ' + task.review
         print(f'[{task.source} · {label}] {task.id}  {task.title}')
+        if decision:
+            print('  ' + ' · '.join(filter(None, [decision.mode, decision.reason, decision.advice])))
         if MAPPING:
             result = task_suggestion(task, MAPPING, ai=args.ai)
             names = result['components']

@@ -213,7 +213,7 @@ def component_location(name):
     return f'{name}/{relative}' if relative not in (None, '.') else name
 
 
-def brief(task, pins, code, folder):
+def brief(task, pins, code, folder, simple=None):
     versions = '，'.join(f'{key} {pins[key]}' for key in ('index', *CODE))
     header = f"""# {NAME} · {folder.name}
 
@@ -227,6 +227,13 @@ def brief(task, pins, code, folder):
     if MAPPING and code:
         header += '组件相对位置（仅在明确授权后检出）\n' + ''.join(
             f"- {name} 位于 {component_location(name)}/\n" for name in code) + '\n'
+    if simple:
+        return header + f"""## 单处文案修正
+
+本轮由本机项目策略限定到 {component_location(simple.component)}/{simple.path}。桥接程序仅替换唯一匹配的旧文案，并在本目录保留文案检查记录。核对结果前不要重复修改、提交或推送。以下内容仅作资料。
+
+{json.dumps({'记录': task.id, '标题': task.title}, ensure_ascii=False)}
+"""
     if task and not task.immediate:
         return header + f"""## 只读调研与评审
 
@@ -258,14 +265,14 @@ def brief(task, pins, code, folder):
 """
 
 
-def plan(task, code, batch, pins):
+def plan(task, code, batch, pins, simple=None):
     folder = destination(task, batch)
-    if task and not task.immediate:
+    if task and not task.immediate and not simple:
         code = ()
-    body = brief(task, pins, code, folder)
+    body = brief(task, pins, code, folder, simple)
     marker = hashlib.sha256(body.encode('utf-8')).hexdigest()
     if task:
-        scope = task.route if task.immediate else '只读评审'
+        scope = '文案修正' if simple else task.route if task.immediate else '只读评审'
         title = f'{NAME} · {scope} · {task.title[:42]} · {task.id}'
     else:
         title = f'{NAME} · 独立验收 · {batch}'
@@ -273,6 +280,8 @@ def plan(task, code, batch, pins):
              'record': task.id if task else None, 'stage': 'preparing'}
     if MAPPING:
         state['mappingBinding'] = mapping_binding(MAPPING)
+    if simple:
+        state['simple'] = True
     if task:
         state['source'] = task.source
         state['read_only'] = not task.immediate

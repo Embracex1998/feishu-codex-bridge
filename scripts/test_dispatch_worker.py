@@ -17,6 +17,7 @@ import feishu_dispatch as worker
 import feishu_tasks
 from feishu_tasks import ACCEPT
 from test_task_sessions import FakeCodex, item
+from test_bridge_policy import POSITIVE, RULE, TITLE
 
 
 SAMPLE_REVIEW = {
@@ -168,6 +169,33 @@ class DispatchWorker(unittest.TestCase):
         self.assertEqual(set(self.trees), {sessions.destination(task, None) / 'index'})
         self.assertIn('客户端', LocalCodex.threads[result['thread']]['prompt'])
         self.assertTrue(LocalCodex.threads[result['thread']]['read_only'])
+
+    def test_simple_receipt_precedes_edit_and_never_sends_writable_turn(self):
+        profile = {'taskPolicy': RULE, 'project': str(self.tmp)}
+        task = replace(self.task, title=TITLE, route='', immediate=False)
+        def check(folder, edit, pins, version, guard):
+            self.assertEqual(worker.get_receipt(version)['mode'], 'simple')
+            self.assertEqual(edit.path, 'docs/help.md')
+            guard()
+        with patch.object(worker, 'PROFILE', profile), patch.object(worker, 'read_profile', return_value=profile), \
+                patch('bridge_mapping_ai._ask', return_value=POSITIVE), \
+                patch('bridge_policy.edit_file', side_effect=check) as edit:
+            result = self.execute(task)
+            self.assertIn('文案检查通过', result['result'])
+            self.assertRaises(worker.Hold, self.execute, task)
+            edit.assert_called_once()
+        self.assertTrue(LocalCodex.threads[result['thread']]['read_only'])
+        self.assertFalse(LocalCodex.calls)
+
+    def test_same_text_in_advice_mode_only_reviews(self):
+        profile = {'taskPolicy': dict(RULE, autoExecute=False)}
+        with patch.object(worker, 'PROFILE', profile), patch('bridge_mapping_ai._ask', return_value=POSITIVE), \
+                patch('bridge_policy.edit_file', side_effect=AssertionError('no edit')):
+            result = self.execute(replace(self.task, title=TITLE, route='', immediate=False))
+        self.assertEqual(result['mode'], 'review')
+        self.assertIn('自动执行未开启', result['result'])
+        self.assertIn(POSITIVE['reason'], LocalCodex.threads[result['thread']]['prompt'])
+        self.assertEqual(len(self.trees), 1)
 
     def test_custom_scope_advances_review_and_keeps_other_components_for_acceptance(self):
         parts = {name: dict(name=name, path='apps/' + name, kind='directory', keywords=[word])
