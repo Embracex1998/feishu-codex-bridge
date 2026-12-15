@@ -13,10 +13,10 @@ import subprocess
 import sys
 from typing import Callable
 
-from bridge_config import PROFILE, require_profile
+from bridge_config import MAPPING, PROFILE, ROUTES, require_profile
+from bridge_suggest import task_suggestion
 
 ASSIGN = 'Codex 派单'
-ROUTES = {'仅设计': (), '客户端开发': ('desktop',), '服务端开发': ('server',), '双端开发': ('desktop', 'server')}
 ACCEPT = '提交验收'
 RELEASE_FIELDS = ('发布状态', '发布时间', '发布人', 'Codex 执行状态', 'Codex 会话')
 DEV_FIELDS = ('阶段/任务', '状态', '所属模块', '责任人', '依赖', '验收标准', '进度说明', '版本号',
@@ -268,13 +268,30 @@ def fetch(read=lark, *, targets=None):
 
 def main():
     parser = argparse.ArgumentParser(description='只读核对飞书研发任务和测试问题，不派单、不回写。')
-    parser.add_argument('--all', action='store_true', help='也列出在途、已处理及待确认项')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--all', action='store_true', help='也列出在途、已处理及待确认项')
+    scope.add_argument('--record', help='仅预览指定记录 ID，可查看草稿')
+    parser.add_argument('--ai', action='store_true',
+                        help='配合 --record，将该条未派单任务的标题、模块、说明与映射交给 Codex 推荐范围')
     parser.add_argument('--json', action='store_true', help='按 JSON 输出')
     args = parser.parse_args()
+    if args.ai and not (args.record and MAPPING):
+        parser.error('--ai 需要已确认的项目映射和 --record 记录 ID。')
+    if args.record is not None and not RECORD_ID.fullmatch(args.record):
+        parser.error('--record 需要有效的记录 ID。')
     items = fetch()
-    selected = [item for item in items if args.all or item.route or item.release == '已发布']
+    if args.record:
+        selected = [item for item in items if item.id == args.record]
+        if len(selected) != 1:
+            raise ValueError('记录不存在或无法唯一识别。')
+    else:
+        selected = [item for item in items if args.all or item.route or item.release == '已发布']
     if args.json:
-        print(json.dumps([asdict(t) for t in selected], ensure_ascii=False, indent=2))
+        rows = [asdict(t) for t in selected]
+        if MAPPING:
+            for row, task in zip(rows, selected):
+                row['suggestion'] = task_suggestion(task, MAPPING, ai=args.ai)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
         return
     print(f'共 {len(items)} 条有效记录，评审、设计或开发 {sum(t.ready for t in items)} 条，'
           f'提交验收 {sum(t.for_check for t in items)} 条。本次只预览。')
@@ -282,9 +299,21 @@ def main():
         label = task.release + ' · ' + (task.route or ('默认只读评审' if task.published else '未派单'))
         if task.release == '已发布' and not task.published:
             label += ' · 缺少发布时间或唯一发布人'
+        elif task.route and (task.ready or task.for_check):
+            label += ' · 已请求立即执行' if task.immediate else ' · 本轮只读评审'
         if task.review:
             label += ' · ' + task.review
         print(f'[{task.source} · {label}] {task.id}  {task.title}')
+        if MAPPING:
+            result = task_suggestion(task, MAPPING, ai=args.ai)
+            names = result['components']
+            parts = []
+            if names:
+                parts.append(('指定组件 ' if task.route else '建议组件 ') + '、'.join(names))
+                if not task.route:
+                    labels = [label for label, ids in MAPPING['routes'].items() if set(ids) == set(names)]
+                    parts.append('可选派单 ' + '、'.join(labels) if labels else '未配置对应的派单选项')
+            print('  ' + ' · '.join([*parts, result['reason']]))
 
 
 if __name__ == '__main__':

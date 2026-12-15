@@ -6,15 +6,19 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from bridge_schema import mapping_binding, string_list, unique_keys, validate_mapping
+
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILE = ROOT / 'bridge.local.json'
 SOURCES = {'研发', '测试'}
-ROLES = ('index', 'desktop', 'server')
+DEFAULT_ROLES = ('index', 'desktop', 'server')
+DEFAULT_ROUTES = {'仅设计': (), '客户端开发': ('desktop',), '服务端开发': ('server',), '双端开发': ('desktop', 'server')}
 
 
-def string_list(items):
-    return (isinstance(items, list) and bool(items) and all(isinstance(s, str) and s.strip()
-            and len(s) <= 256 and not re.search(r'[\x00-\x1f]', s) for s in items))
+def roles(data):
+    if 'mapping' not in data:
+        return DEFAULT_ROLES
+    return ('index', *sorted(data['mapping']['components']))
 
 
 def relative_path(value, *, pattern=False):
@@ -29,10 +33,14 @@ def validate_customization(data):
     prefix = data.get('worktreePrefix', 'bridge')
     if not isinstance(prefix, str) or not re.fullmatch('[a-z][a-z0-9-]{0,23}', prefix):
         raise ValueError('worktreePrefix 应为小写字母开头的短名称。')
+    if 'mapping' in data:
+        validate_mapping(data['mapping'])
+        if 'repositories' in data:
+            raise ValueError('自定义 mapping 已定义组件路径，请移除旧 repositories。')
     layout = data.get('repositories', {})
-    if not isinstance(layout, dict) or not set(layout).issubset(ROLES):
+    if not isinstance(layout, dict) or not set(layout).issubset(DEFAULT_ROLES):
         raise ValueError('repositories 需要按仓库角色配置目录名。')
-    names = [layout.get(role, role) for role in ROLES]
+    names = [layout.get(role, role) for role in DEFAULT_ROLES]
     if (not string_list(names) or any(not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', n)
                                      or n.endswith('.') for n in names)
             or len({n.casefold() for n in names}) != len(names)):
@@ -52,7 +60,7 @@ def validate_customization(data):
     if 'boost' in review and review['boost'] != [] and not string_list(review['boost']):
         raise ValueError('review.boost 应为关键词列表。')
     paths = review.get('paths', {})
-    if not isinstance(paths, dict) or not set(paths).issubset(ROLES):
+    if not isinstance(paths, dict) or not set(paths).issubset(roles(data)):
         raise ValueError('review.paths 需要按仓库角色提供检索范围。')
     for patterns in paths.values():
         if (not string_list(patterns) or not all(relative_path(p, pattern=True) for p in patterns)
@@ -73,7 +81,11 @@ def validate_targets(targets):
 
 
 def read_profile(path):
-    data = json.loads(path.read_text(encoding='utf-8-sig'))
+    data = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_keys)
+    return validate_profile(data)
+
+
+def validate_profile(data):
     if not isinstance(data, dict) or not isinstance(data.get('project'), str):
         raise ValueError('请在 bridge.local.json 配置业务项目绝对路径。')
     project = Path(data['project'])
@@ -85,7 +97,7 @@ def read_profile(path):
     if not isinstance(progress, dict) or not isinstance(progress.get('links', False), bool):
         raise ValueError('gitProgress 配置无效。')
     branches = progress.get('branches', {})
-    if not isinstance(branches, dict) or not set(branches).issubset({'desktop', 'server', 'index'}):
+    if not isinstance(branches, dict) or not set(branches).issubset(roles(data)):
         raise ValueError('Git 进度只跟踪已知的业务仓库。')
     for names in branches.values():
         if not isinstance(names, list) or not names or any(
@@ -111,9 +123,15 @@ def read_profile(path):
 
 
 PROFILE = read_profile(PROFILE_FILE) if PROFILE_FILE.is_file() else {}
+MAPPING = PROFILE.get('mapping', {})
+COMPONENTS = MAPPING.get('components', {})
+ROLES = roles(PROFILE)
+ROUTES = ({'仅设计': (), **{label: tuple(names) for label, names in MAPPING['routes'].items()}}
+          if MAPPING else DEFAULT_ROUTES)
 PREFIX = PROFILE.get('worktreePrefix', 'bridge')
 DOCUMENTS = PROFILE.get('documents', ['AGENTS.md', 'README.md'])
-REPOS = {role: PROFILE.get('repositories', {}).get(role, role) for role in ROLES}
+REPOS = ({'index': '.', **{key: spec['path'] for key, spec in COMPONENTS.items()}} if MAPPING else
+         {role: PROFILE.get('repositories', {}).get(role, role) for role in ROLES})
 HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / PROFILE.get('stateFolder', 'FeishuCodexBridge')
 
 
@@ -128,6 +146,7 @@ def require_profile():
 def check_binding(cfg):
     profile = require_profile()
     if (Path(cfg['project']).resolve() != Path(profile['project']).resolve()
+            or cfg.get('mappingBinding') != mapping_binding(profile.get('mapping'))
             or cfg.get('worktreePrefix', PREFIX) != PREFIX or cfg.get('repositories', REPOS) != REPOS
             or cfg['targets'] != profile['targets']):
-        raise RuntimeError('业务项目或飞书来源与初始化记录不一致，拒绝复用派单历史。')
+        raise RuntimeError('业务项目、派单映射或飞书来源与初始化记录不一致，拒绝复用派单历史。')

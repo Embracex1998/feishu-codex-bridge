@@ -94,6 +94,52 @@ class ProgressTests(unittest.TestCase):
         self.progress.reset()
         self.assertIn('已合并 · 客户端 main dddddddd', self.describe())
 
+    def shared_progress(self):
+        self.product = Path(self.cfg['project'])
+        components = {'web': {'kind': 'directory'}, 'api': {'kind': 'directory'}}
+        repos = dict.fromkeys(['index', *components], self.repo)
+        with patch('git_progress.COMPONENTS', components):
+            return Progress(self.cfg, repos, {'branches': dict.fromkeys(repos, ['main'])})
+
+    def test_shared_worktrees_and_pushes_require_exact_branch(self):
+        progress = self.shared_progress()
+        for name in ('web', 'index'):
+            with self.subTest(name=name):
+                path = self.folder / name
+                path.mkdir()
+                prefix = f'worktree {path}\0HEAD {self.sha}\0branch refs/heads/{self.branch}'
+                self.registry = prefix + '-api\0\0'
+                self.assertIsNone(progress.inspect(name, self.folder, self.task.id, self.pin))
+                self.registry = prefix + f'-{name}\0\0'
+                self.refs = {self.branch + '-api': self.sha, self.branch + f'-{name}-other': self.sha}
+                progress.reset()
+                self.assertEqual(progress.inspect(name, self.folder, self.task.id, self.pin).status, '本地已提交')
+                self.refs[self.branch + '-' + name] = self.sha
+                progress.reset()
+                self.assertEqual(progress.inspect(name, self.folder, self.task.id, self.pin).status, '已推送')
+
+    def test_shared_relay_merge_needs_the_actual_component_commit(self):
+        progress = self.shared_progress()
+        self.staging = True
+        self.refs['main'] = self.merge
+        path = self.folder / 'web'
+        path.mkdir()
+        self.registry = f'worktree {path}\0HEAD {self.sha}\0branch refs/heads/{self.branch}-web\0\0'
+        # The merge names this record but has a different task branch as its second parent.
+        self.assertEqual(progress.inspect('web', self.folder, self.task.id, self.pin).status, '本地已提交')
+        self.other = self.sha
+        progress.reset()
+        actual = progress.inspect('web', self.folder, self.task.id, self.pin)
+        self.assertEqual((actual.status, actual.sha), ('已合并', self.merge))
+
+    def test_mapped_independent_repository_retains_rebased_relay_detection(self):
+        components = {'desktop': {'kind': 'repository'}, 'web': {'kind': 'directory'}}
+        with patch('git_progress.COMPONENTS', components):
+            progress = Progress(self.cfg, {'desktop': self.repo}, self.options)
+        self.staging = True
+        evidence = progress.inspect('desktop', self.folder, self.task.id, self.pin)
+        self.assertEqual(evidence.status, '本地已合并，远端待核对')
+
     def test_no_mixing_with_different_record_or_baseline(self):
         self.refs[self.branch + '0'] = self.sha
         self.assertIn('本地已提交', self.describe())

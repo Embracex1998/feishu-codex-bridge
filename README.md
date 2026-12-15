@@ -6,6 +6,19 @@
 
 [查看路线图](ROADMAP.md) · 计划支持 AI 判断简单任务、按电脑和 Agent 指派、ACP 接入与 macOS 本机运行。
 
+## 自动扫描映射
+
+项目有 Web 前端、管理后台、移动端或其他组件时，可扫描项目目录，生成可编辑的飞书派单选项。单仓目录和 Git 子模块可以混用。以下两步可在配置飞书前离线试用。
+
+```powershell
+python -B -X utf8 scripts/bridge_mapping.py scan D:\projects\example-product --output bridge.mapping.local.json
+python -B -X utf8 scripts/bridge_mapping.py suggest '修复前端页面和登录接口' --draft bridge.mapping.local.json
+```
+
+例如扫描到 `web/` 和 `api/` 时，上面的任务会建议 `web + api`，对应“全栈开发”。核对草稿后，用 `confirm` 启用映射。可选 `--ai` 让 Codex 辅助命名或推荐范围。详见[自动扫描映射](docs/自动扫描映射.md)。
+
+## 发布与处理
+
 | 发布内容 | 桥接行为 |
 | --- | --- |
 | 草稿、暂停、已撤回 | 不领取新一轮。已经开始的任务在原会话处理 |
@@ -25,7 +38,7 @@
 
 - Windows 普通用户，Windows PowerShell 5.1、Git、Python 3.12（含 `pythonw.exe`），Python 代码只使用标准库。
 - 已登录的飞书 `lark-cli` 与 Codex 桌面端。使用支持项目、会话和工作树关联接口的本地 `codex.exe app-server`。项目归属由桌面端管理，若侧栏未及时显示，可用飞书回填的会话链接打开。
-- 当前实现服务于一个业务项目和两张固定字段结构的表。根仓库通过两个 Git 子模块固定客户端、服务端的提交。也支持将三份仓库并列存放，根仓库仍须记录两个组件的版本指针。所有提交需已在本机。
+- 一个业务项目对应两张固定字段结构的表。使用自动扫描映射时，根仓库可包含普通目录和 Git 子模块。未启用映射时沿用客户端和服务端两个子模块，也支持将三份仓库并列存放。所有组件都必须能从根仓库的固定提交核实，所需提交需已在本机。
 - 新工作树在 `%USERPROFILE%\.codex\worktrees` 内，分支使用 `codex/` 前缀。只读评审先检出项目说明，开发和验收按需展开组件。资源检出跳过 Git LFS 自动下载，运行前需单独核对所需资源。
 
 ## 首次配置
@@ -39,7 +52,8 @@ Copy-Item -LiteralPath .\bridge.example.json -Destination .\bridge.local.json
 python -B -X utf8 scripts/feishu_tasks.py
 ```
 
-3. 准备验收工作树并绑定扫描器。下列参数请替换为实际值。`project` 是 Codex 已打开的业务项目，`$repos` 是代码基线所在目录，二者可以不同。协调会话链接中最后一段即为 `$owner`。
+3. 如需自定义组件，在准备验收工作树之前执行 `python -B -X utf8 scripts/bridge_mapping.py confirm bridge.mapping.local.json`，核对两张表的派单选项和本机配置，再预览一次。使用原有派单选项可以跳过。
+4. 准备验收工作树并绑定扫描器。下列参数请替换为实际值。`project` 是 Codex 已打开的业务项目，`$repos` 是代码基线所在目录，二者可以不同。协调会话链接中最后一段即为 `$owner`。
 
 ```powershell
 $repos = 'D:\projects\example-product'
@@ -56,7 +70,7 @@ python -B -X utf8 scripts/feishu_dispatch.py check
 
 首次初始化会校验登录人、基线、项目与验收会话，表中若有已发布记录会拒绝初始化。已安装的实例请保留原配置、台账、领取凭据和工作树，按[运行与迁移说明](docs/运行与迁移.md)接续。
 
-4. 在普通用户 PowerShell 启动并核对状态。需要登录后自动运行时再执行 `Install`。
+5. 在普通用户 PowerShell 启动并核对状态。需要登录后自动运行时再执行 `Install`。
 
 ```powershell
 .\scripts\feishu_dispatch.ps1 Start
@@ -78,7 +92,7 @@ python -B -X utf8 scripts/feishu_dispatch.py check
 python -B -X utf8 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-离线测试使用模拟飞书数据、工作树和会话。可选设置 `$env:BRIDGE_TEST_CODEX_LOCAL='1'` 后重跑，使用临时 `CODEX_HOME` 验证本地 Codex 会话持久化和关联，不发起模型轮次。GitHub Actions 在 Windows 运行离线测试与 PowerShell 语法检查。
+离线测试使用模拟飞书数据、工作树和会话，并在临时目录创建 Git 仓库核对固定提交与稀疏检出。可选设置 `$env:BRIDGE_TEST_CODEX_LOCAL='1'` 后重跑，使用临时 `CODEX_HOME` 验证本地 Codex 会话持久化和关联，不发起模型轮次。GitHub Actions 在 Windows 运行离线测试与 PowerShell 语法检查。
 
 ## 许可证
 
