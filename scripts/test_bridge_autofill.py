@@ -43,6 +43,49 @@ class RowCompletion(SimulatedSource):
     def patches(self):
         return [data for _, action, data in self.writes if action == '+record-batch-update']
 
+    def enable_after_review(self):
+        self.profile.pop('autoFill')
+        self.restart()
+        for _ in range(3):
+            self.scan()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.row['Codex 执行状态'], '已评审')
+        self.profile['autoFill'] = {'研发': COLUMNS}
+        self.restart()
+
+    def test_enable_after_review_preserves_claim_and_progress_on_restart(self):
+        self.enable_after_review()
+        state = self.monitor.ledger['研发/' + KEY].copy()
+        self.writes.clear()
+        self.scan()
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.monitor.ledger['研发/' + KEY], state)
+        self.restart()
+        with patch.object(self.monitor.progress, 'describe', return_value='已推送') as describe:
+            self.scan()
+            self.assertEqual(describe.call_args.args[0].digest, state['digest'])
+        self.assertEqual(self.row['Codex 执行状态'], '已推送')
+        self.assertEqual(self.row['Codex 会话'], 'codex://threads/' + state['thread'])
+        self.assertEqual(len(self.calls), 1)
+        self.ask.assert_not_called()
+
+    def test_new_business_edit_cannot_reuse_prior_claim(self):
+        self.enable_after_review()
+        self.edit(KEY, {'使用场景': '负责人补充'})
+        self.scan()
+        self.assertIn('重新发布', self.row['Codex 执行状态'])
+        self.assertEqual(len(self.calls), 1)
+        self.ask.assert_not_called()
+
+    def test_new_release_same_displayed_timestamp_can_request_fill(self):
+        self.enable_after_review()
+        self.publish(KEY, TITLE)
+        for _ in range(5):
+            self.scan()
+        self.assertEqual(len(self.patches()), 1)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[-1].cells, GENERATED)
+
     def test_ten_business_cells_single_fill_and_one_dispatch(self):
         example = Path(__file__).resolve().parents[1] / 'examples/auto-fill.json'
         self.profile.update(json.loads(example.read_text(encoding='utf-8')))

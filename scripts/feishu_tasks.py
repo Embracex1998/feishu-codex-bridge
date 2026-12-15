@@ -74,6 +74,7 @@ class Task:
     agent: str = ''
     cells: dict = data_field(default_factory=dict)
     core: str = ''
+    prior_digest: str = ''
 
     @property
     def published(self):
@@ -177,11 +178,15 @@ def resolve_targets():
 
 
 def fields(source):
-    base = SOURCE_FIELDS[source] + (ASSIGNEES if 'coordinator' in PROFILE else ())
+    base = base_fields(source)
     extra = PROFILE.get('autoFill', {}).get(source, {})
     if set(extra).intersection(base) - {'验收标准', '所属模块', '类型'}:
         raise ValueError('原表控制列不允许自动补全。')
     return base + tuple(k for k in extra if k not in base)
+
+
+def base_fields(source):
+    return SOURCE_FIELDS[source] + (ASSIGNEES if 'coordinator' in PROFILE else ())
 
 
 def token(task, rev):
@@ -227,6 +232,9 @@ def task_from_record(source, id_, rec):
     cells = {k: fill.cell(business[k]) for k in PROFILE.get('autoFill', {}).get(source, {})}
     core = fill.fingerprint({k: v for k, v in business.items() if k not in cells})
     digest = fill.digest(core, cells)
+    # Retain the original field representations (including select lists) for old receipts only.
+    prior_digest = fill.fingerprint({k: business[k] for k in base_fields(source)
+                                     if k in business}) if cells else ''
     review = []
     device, agent = (text(business.get(name)) for name in ASSIGNEES)
     if any(v and not alias(v) for v in (device, agent)):
@@ -272,7 +280,7 @@ def task_from_record(source, id_, rec):
                 json.dumps(notes, ensure_ascii=False), release=release, stamp=stamp, publisher=publisher,
                 progress=text(rec['Codex 执行状态']), session=text(rec['Codex 会话']), digest=digest,
                 immediate=bool(route) and immediate_requested(rec[title_field], rec[detail_field]),
-                device=device, agent=agent, cells=cells, core=core if cells else '')
+                device=device, agent=agent, cells=cells, core=core if cells else '', prior_digest=prior_digest)
 
 
 def fetch(read=lark, *, targets=None):

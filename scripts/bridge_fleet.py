@@ -129,6 +129,15 @@ class Broker:
         with self.transaction() as db:
             return db.execute('SELECT 1 FROM jobs WHERE version=?', (version,)).fetchone() is not None
 
+    def preserve_prior_claim(self, version):
+        """The old ticket can prove progress, but cannot start work under a different fill policy."""
+        with self.transaction() as db:
+            if not db.execute('SELECT 1 FROM jobs WHERE version=?', (version,)).fetchone():
+                return False
+            db.execute("""UPDATE jobs SET current=0,stage='withdrawn' WHERE version=? AND current=1
+                          AND stage IN ('waiting','reserved')""", (version,))
+            return True
+
     def submit(self, task, version, pub, decision):
         if token(task, (pub, 0)) != version or not (task.ready or task.for_check):
             raise Refused('请重新发布未改动的任务。')
