@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-import time
 import unittest
 
 from bridge_acp import ACP
+from fixtures.local_clients import cleanup, isolated_env
 
 
 class LocalModel(BaseHTTPRequestHandler):
@@ -43,15 +43,6 @@ class LocalModel(BaseHTTPRequestHandler):
         self.wfile.write(stream.encode())
 
 
-def isolated_env(root):
-    keys = ('PATH', 'COMSPEC', 'SYSTEMROOT', 'PATHEXT', 'WINDIR', 'SYSTEMDRIVE', 'LANG')
-    env = {k: v for k, v in os.environ.items() if k.upper() in keys}
-    env.update({k: str(root) for k in ('USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP',
-                                      'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME')})
-    env.update(HTTP_PROXY='http://127.0.0.1:1', HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='127.0.0.1,localhost')
-    return env
-
-
 def configure(root, port):
     env = isolated_env(root)
     folder = root / 'conf'
@@ -68,18 +59,6 @@ def configure(root, port):
                                dict(action='read', resource='*', effect='ask')])
     (folder / 'opencode.json').write_text(json.dumps(config), encoding='utf-8')
     return env
-
-
-def cleanup(root):
-    # On Windows the private ACP server may release its temporary DLLs just after stdio exits.
-    deadline = time.monotonic() + 8
-    while True:
-        try:
-            return root.cleanup()
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.2)
 
 
 @unittest.skipUnless(os.environ.get('BRIDGE_TEST_OPENCODE'), 'set BRIDGE_TEST_OPENCODE to an OpenCode v2 executable')

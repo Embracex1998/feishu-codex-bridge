@@ -20,7 +20,8 @@ from test_bridge_autofill import COLUMNS, GENERATED, TITLE
 from test_bridge_delivery import setup_repos
 from test_bridge_fleet import B, CODEX, REVIEWER, client_options, fleet
 from test_bridge_simulation import ImmediatePool, SimulatedSource
-from test_opencode_local import LocalModel, configure, isolated_env
+from test_opencode_local import LocalModel, configure
+from fixtures.local_clients import native_env
 
 
 class Responses(BaseHTTPRequestHandler):
@@ -55,32 +56,6 @@ class Responses(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(result)))
         self.end_headers()
         self.wfile.write(result.encode())
-
-
-def native_env(root, port):
-    home = root / 'codex'
-    home.mkdir()
-    env = isolated_env(root)
-    env.update(CODEX_HOME=str(home), DO_NOT_TRACK='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
-               GIT_AUTHOR_NAME='Test', GIT_AUTHOR_EMAIL='test@example.invalid',
-               GIT_COMMITTER_NAME='Test', GIT_COMMITTER_EMAIL='test@example.invalid')
-    (home / 'config.toml').write_text(f'''model = "bridge-local"
-model_provider = "synthetic"
-check_for_update_on_startup = false
-web_search = "disabled"
-[model_providers.synthetic]
-name = "Local"
-base_url = "http://127.0.0.1:{port}/v1"
-wire_api = "responses"
-requires_openai_auth = false
-supports_websockets = false
-request_max_retries = 0
-stream_max_retries = 0
-stream_idle_timeout_ms = 5000
-[analytics]
-enabled = false
-''', encoding='utf-8')
-    return env
 
 
 @unittest.skipUnless(os.getenv('BRIDGE_TEST_CODEX_LOCAL') == '1' and os.getenv('BRIDGE_TEST_OPENCODE'),
