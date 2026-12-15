@@ -7,6 +7,7 @@ import queue
 import shutil
 import subprocess
 import threading
+from time import monotonic
 import uuid
 
 
@@ -29,6 +30,7 @@ class Codex:
         self.cwd = Path(cwd)
         self.events = queue.Queue()
         self.finished = {}
+        self.cancel = None
 
     def __enter__(self):
         exe = shutil.which('codex.exe') or shutil.which('codex')
@@ -178,8 +180,19 @@ class Codex:
             {'type': 'text', 'text': prompt, 'text_elements': []}
         ], **policy})['turn']
         key = (tid, turn['id'])
+        deadline = None
         while key not in self.finished:
-            self.receive(None)
+            if self.cancel and self.cancel() and not deadline:
+                self.call('turn/interrupt', {'threadId': tid, 'turnId': turn['id']})
+                deadline = monotonic() + 30
+                continue
+            if deadline and monotonic() >= deadline:
+                raise TimeoutError('未收到 Codex 中断确认。')
+            try:
+                self.receive(0.5 if self.cancel else None)
+            except TimeoutError:
+                if not self.cancel:
+                    raise
         return self.finished[key]
 
     def close(self):

@@ -313,10 +313,12 @@ class Broker:
                 message += ' · ' + reason
             return message, row['thread'] if row['actor'] == CODEX else None
 
-    def active(self):
+    def active(self, *, include_previous=False):
         with self.transaction() as db:
-            return [dict(row) for row in db.execute(
-                "SELECT ref,version,stage,owner,actor,outcome FROM jobs WHERE current=1 OR " + BUSY)]
+            query = "SELECT ref,version,stage,owner,actor,outcome,current,transferred FROM jobs WHERE current=1 OR " + BUSY
+            if include_previous:
+                query += " OR (stage='done' AND transferred=0 AND mode<>'review')"
+            return [dict(row) for row in db.execute(query + " ORDER BY rowid")]
 
     def handoff(self, version):
         with self.transaction() as db:
@@ -346,7 +348,7 @@ def main():
     broker = Broker(HOME / 'fleet.sqlite3', PROFILE, cfg['pins'], None)
     if args.action == 'handoff':
         broker.handoff(args.version)
-    print(json.dumps(broker.active(), ensure_ascii=False, indent=2))
+    print(json.dumps(broker.active(include_previous=True), ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':

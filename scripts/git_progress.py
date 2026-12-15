@@ -217,21 +217,24 @@ class Progress:
         return Evidence(name, sha, '已提交，远端待核对' if unknown else '本地已提交')
 
     def describe(self, task, state):
+        return render(self.evidence(task, state), self.show_links)
+
+    def evidence(self, task, state):
         if not self.branches or task.for_check:
-            return ''
+            return []
         folder = sessions.destination(task, None)
         if not (folder / 'session.json').is_file():
-            return ''
+            return []
         session = sessions.restore(folder)
         publication = json.dumps([task.publisher, task.stamp, task.digest])
         if (session.get('record') != task.id or session.get('source') != task.source
                 or session.get('thread') != state['thread'] or session.get('pins') != self.cfg['pins']
                 or session.get('publication') != hashlib.sha256(publication.encode()).hexdigest()):
-            return ''
+            return []
         entries = []
         for name in LABELS:
             if name in self.branches:
                 evidence = self.inspect(name, folder, task.id, self.cfg['pins'][name])
                 if evidence:
                     entries.append(evidence)
-        return render(entries, self.show_links)
+        return entries

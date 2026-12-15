@@ -225,6 +225,7 @@ class DispatchFleet(unittest.TestCase):
         self.heartbeat(A)
         self.assertFalse(self.broker.claim(A))
         self.assertIn('交接', self.broker.status(v2)[0])
+        self.assertIn(v, [r['version'] for r in self.broker.active(include_previous=True)])
         self.broker.handoff(v)
         self.assertEqual(self.broker.claim(A)['version'], v2)
 

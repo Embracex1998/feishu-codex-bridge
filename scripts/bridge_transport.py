@@ -60,10 +60,11 @@ class Client:
 
     def call(self, action, **params):
         host, port = self.url.hostname, self.url.port
+        timeout = 210 if action in ('start', 'guard') else 8
         if self.context:
-            conn = http.client.HTTPSConnection(host, port, timeout=210, context=self.context)
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self.context)
         else:
-            conn = http.client.HTTPConnection(host, port, timeout=210)
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
         try:
             body = encode(dict(device=self.device, contract=self.contract, action=action, params=params))
             conn.request('POST', PATH, body, {'Content-Type': 'application/json',

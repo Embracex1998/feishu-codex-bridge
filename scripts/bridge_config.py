@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Machine-local inputs. The coordinator, baseline and bridge may be three different roots."""
 import json
-import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -10,6 +9,7 @@ from bridge_schema import mapping_binding, string_list, unique_keys, validate_ma
 from bridge_policy import validate_policy
 from bridge_devices import validate_devices
 import bridge_autofill
+from bridge_platform import state_home
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILE = ROOT / 'bridge.local.json'
@@ -148,7 +148,7 @@ PREFIX = PROFILE.get('worktreePrefix', 'bridge')
 DOCUMENTS = PROFILE.get('documents', ['AGENTS.md', 'README.md'])
 REPOS = ({'index': '.', **{key: spec['path'] for key, spec in COMPONENTS.items()}} if MAPPING else
          {role: PROFILE.get('repositories', {}).get(role, role) for role in ROLES})
-HOME = Path(os.environ.get('LOCALAPPDATA', Path.home())) / PROFILE.get('stateFolder', 'FeishuCodexBridge')
+HOME = state_home(PROFILE.get('stateFolder', 'FeishuCodexBridge'))
 
 
 def require_profile():
