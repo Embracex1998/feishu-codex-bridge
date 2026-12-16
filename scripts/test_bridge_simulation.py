@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """A disposable Feishu CLI substitute. Tests never load a business account or open a real table."""
 from concurrent.futures import Future
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -54,7 +57,7 @@ class SimulatedSource(unittest.TestCase):
     def restart(self):
         validate_profile(self.profile)
         self.profile_path.write_text(json.dumps(self.profile), encoding='utf-8')
-        self.monitor = scanner.Monitor(self.cfg, {}, ImmediatePool())
+        self.monitor = scanner.Monitor(self.cfg, getattr(self, 'repos', {}), ImmediatePool())
 
     def publish(self, key, title, source='研发', **values):
         new = dict(PUBLISHED, **values)
@@ -124,3 +127,19 @@ class SimulatedSource(unittest.TestCase):
         metrics = self.monitor.cycle()
         self.assertEqual(metrics['errors'], errors)
         return metrics
+
+    def preview(self):
+        path = self.home / 'synthetic.json'
+        scanner.save(path, dict(self.cfg, repos=str(self.home), owner='synthetic'))
+        files = [self.monitor.book, self.home / 'fleet.sqlite3']
+        before = {p: p.read_bytes() for p in files if p.exists()}
+        writes = len(self.writes)
+        with (patch.object(scanner, 'CONFIG', path), patch.object(scanner, 'check_binding'),
+              patch.object(scanner, 'check_threads'),
+              patch.object(scanner.sessions, 'baseline', return_value=(self.monitor.repos, self.cfg['pins'])),
+              patch.object(sys, 'argv', ['feishu_dispatch.py', 'progress']),
+              redirect_stdout(StringIO()) as output):
+            scanner.main()
+        self.assertEqual({p: p.read_bytes() for p in files if p.exists()}, before)
+        self.assertEqual(len(self.writes), writes)
+        return output.getvalue()

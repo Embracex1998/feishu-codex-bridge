@@ -26,7 +26,7 @@ from bridge_fleet import Broker, ref
 from bridge_transport import serving
 from bridge_config import (HOME, MAPPING, PREFIX, PROFILE, PROFILE_FILE, REPOS, check_binding, mapping_binding,
                            read_profile, require_profile)
-from git_progress import Progress
+from git_progress import Delivery, Progress
 from bridge_codex import Codex, ThreadBusy
 from bridge_review import review_context
 from feishu_tasks import RELEASE_FIELDS, ROUTES, cli_path, fetch, fields, lark, resolve_targets, token
@@ -294,6 +294,85 @@ def current(cfg, task, expected):
             or token(fresh, rev) != expected):
         raise Hold('需求或发布状态变化，等待下次核对')
     return fresh
+
+
+def local_version(cfg, task, claimed, state, report):
+    # A displayed timestamp and content digest can survive a re-publication or an edit/revert.
+    # progress_record already checked the history when resolving a pre-fill digest.
+    rev = state['sent'], 0
+    if report.merge and claimed.digest == task.digest and revision(cfg, task) != rev:
+        return None
+    return token(claimed, rev)
+
+
+def delivery_key(cfg, task, version, report, thread):
+    return fill.fingerprint([cfg['targets'][task.source], version, thread, report.prefix, report.merge])
+
+
+def preview_progress(cfg, items, repos):
+    """Display verified decisions only. Preview never processes a grid command."""
+    book = HOME / 'ledger.json'
+    ledger = load(book) if book.exists() else {}
+
+    def accepted(task, version, report, thread):
+        receipt = ledger.get(ref(task), {}).get('delivery', {})
+        return (bool(report.merge) and receipt.get('accepted', False)
+                and receipt.get('key') == delivery_key(cfg, task, version, report, thread))
+
+    if 'coordinator' in PROFILE:
+        path = HOME / 'fleet.sqlite3'
+        if not path.exists():
+            return
+        broker = Broker(path, PROFILE, cfg['pins'], None, read_only=True)
+        by_ref = {ref(task): task for task in items if task.published and task.publisher == cfg['publisher']}
+        for row in broker.active():
+            version = row['version']
+            report, tid = broker.delivery(version)
+            task = by_ref.get(row['ref'])
+            signed = False
+            if task and accepted(task, version, report, tid or ''):
+                rev = revision(cfg, task)
+                if rev and not rev[1]:
+                    signed = version == token(task, rev)
+                    if not signed and task.prior_digest:
+                        signed = version == token(replace(task, digest=task.prior_digest), rev)
+            print(row['ref'], report.text(signed))
+        return
+    progress = Progress(cfg, repos, PROFILE.get('gitProgress', {}))
+    for task in items:
+        state = ledger.get(ref(task), {})
+        if claimed := progress_record(cfg, task, state):
+            report = progress.delivery(claimed, state)
+            if version := local_version(cfg, task, claimed, state, report):
+                print(task.id, report.text(accepted(task, version, report, state['thread'])) or state['result'])
+
+
+def signoff_event(cfg, task, pub, before, thread):
+    """Return the owner edit revision, zero for a rejected edit, or None to re-read later."""
+    if task.session != ('codex://threads/' + thread if thread else ''):
+        return 0
+    latest = next(history(cfg, task, lark), None)
+    if not latest:
+        return None
+    changes = latest.get('field_changes') or []
+    status = [c for c in changes if c['field_name'] == 'Codex 执行状态']
+    if not status:
+        return 0  # A subsequent edit cannot establish who entered the command.
+    if fill.cell(status[0].get('after')) == before:
+        return None  # The grid can be ahead of the history service.
+    if (len(changes) != 1 or int(latest['rev']) <= pub
+            or fill.cell(status[0].get('before')) != before
+            or fill.cell(status[0].get('after')) != task.progress
+            or not verified_editor(cfg, task)):
+        return 0
+    try:
+        fresh = current(cfg, task, token(task, (pub, 0)))
+    except Hold:
+        return None
+    if (fresh != task or read_profile(PROFILE_FILE) != PROFILE or not verified_editor(cfg, fresh)
+            or next(history(cfg, fresh, lark), None) != latest):
+        return None
+    return int(latest['rev'])
 
 
 def free_space(repos, pins, folder, names):
@@ -582,11 +661,51 @@ class Monitor:
         state.pop('observed', None)
         return True
 
+    def publish_progress(self, task, state, pub, version, report, thread):
+        """Only the coordinator consumes sign-off commands. Never modify the execution receipt."""
+        if not report.merge:
+            state.pop('delivery', None)
+            update(self.cfg, task, report.text(), thread)
+            return
+        key = delivery_key(self.cfg, task, version, report, thread)
+        receipt = state.get('delivery', {})
+        if receipt.get('key') != key:
+            # Show this exact delivery before accepting any command, including after an upgrade.
+            state.pop('delivery', None)
+            update(self.cfg, task, report.text(), thread)
+            state['delivery'] = {'key': key}
+            return
+        accepted = receipt.get('accepted', False)
+        if task.progress == ('撤销验收' if accepted else '确认验收'):
+            event = signoff_event(self.cfg, task, pub, report.text(accepted), thread)
+            if event is None:
+                return
+            if event > receipt.get('event', 0):
+                if not accepted and report.sequence is not None:
+                    waiting = receipt.get('waiting', {})
+                    if waiting.get('event') != event:
+                        receipt['waiting'] = dict(event=event, sequence=report.sequence)
+                        return
+                    if report.sequence <= waiting['sequence']:
+                        return
+                    # The worker may have reported another commit during the Feishu checks.
+                    current_report, _ = self.broker.delivery(version)
+                    if current_report.merge != report.merge:
+                        return
+                # A failed disk write must not leave an authoritative decision in memory.
+                decision = dict(key=key, event=event, accepted=not accepted)
+                save(self.book, self.ledger | {ref(task): state | {'delivery': decision}})
+                state['delivery'] = decision
+                accepted = decision['accepted']
+        receipt.pop('waiting', None)
+        update(self.cfg, task, report.text(accepted), thread)
+
     def remote(self, task, state, rev, now):
         key = ref(task)
         version = token(task, rev) if rev and rev[1] <= rev[0] else None
         self.broker.retire(key, version)
         if not version or not self.broker.exists(version):
+            state.pop('delivery', None)
             message, candidate = observe(state, task, rev, now)
             if not candidate:
                 update(self.cfg, task, message, '')
@@ -603,8 +722,8 @@ class Monitor:
                 decision = policy.decide(task, None, ROUTES)
             save(self.book, self.ledger)
             self.broker.submit(task, candidate, rev[0], decision)
-        message, tid = self.broker.status(version)
-        update(self.cfg, task, message, tid or '')
+        report, tid = self.broker.delivery(version)
+        self.publish_progress(task, state, rev[0], version, report, tid or '')
 
     def finish(self):
         for key, (future, _) in list(self.jobs.items()):
@@ -626,9 +745,11 @@ class Monitor:
             save(self.book, self.ledger)
 
     def route(self, task, now):
-        key = task.source + '/' + task.id
-        if self.broker and (not task.published or task.publisher != self.cfg['publisher']):
-            self.broker.retire(key)
+        key = ref(task)
+        if not task.published or task.publisher != self.cfg['publisher']:
+            self.ledger.get(key, {}).pop('delivery', None)
+            if self.broker:
+                self.broker.retire(key)
         if task.release != '已发布':
             if key in self.ledger:
                 prior = self.ledger[key]
@@ -645,21 +766,27 @@ class Monitor:
         state = self.ledger.setdefault(key, {})
         if not self.broker and key not in self.jobs and (claimed := progress_record(self.cfg, task, state)):
             try:
-                status = '' if task.for_check else self.progress.describe(claimed, state)
+                report = Delivery('') if task.for_check else self.progress.delivery(claimed, state)
             except (KeyError, ValueError, OSError, RuntimeError):
                 self.progress_errors += 1
                 LOG.warning('Git progress unavailable for %s, keeping last status', key)
                 return
-            update(self.cfg, task, status or state['result'], state['thread'])
-            return
+            if version := local_version(self.cfg, task, claimed, state, report):
+                if not report.message:
+                    report = Delivery(state['result'])
+                self.publish_progress(task, state, state['sent'], version, report, state['thread'])
+                return
+        if not self.broker:
+            state.pop('delivery', None)
         rev = revision(self.cfg, task)
         if self.broker and task.prior_digest and rev and not rev[1]:
             prior = token(replace(task, digest=task.prior_digest), rev)
             if self.broker.preserve_prior_claim(prior):
-                message, tid = self.broker.status(prior)
-                update(self.cfg, task, message, tid or '')
+                report, tid = self.broker.delivery(prior)
+                self.publish_progress(task, state, rev[0], prior, report, tid or '')
                 return
         if self.broker and (not rev or state.get('verified') != token(task, rev)):
+            state.pop('delivery', None)
             self.broker.retire(key, token(task, rev) if rev else None)
         if rev:
             proof = token(task, rev)
@@ -752,6 +879,7 @@ class Monitor:
                     self.ledger[key].pop('observed', None)
         for key in self.ledger.keys() - seen:
             self.ledger[key].pop('observed', None)
+            self.ledger[key].pop('delivery', None)
             if self.broker and not STOP.exists():
                 self.broker.retire(key)
         active = len(self.jobs)
@@ -849,18 +977,7 @@ def main():
         items = fetch(targets=cfg['targets'])
         print(f'业务项目、代码基线及原表均已核对。有效记录 {len(items)}，已发布 {sum(t.published for t in items)}，只读。')
         if args.command == 'progress':
-            if 'coordinator' in PROFILE:
-                if (HOME / 'fleet.sqlite3').exists():
-                    broker = Broker(HOME / 'fleet.sqlite3', PROFILE, pins, None)
-                    for row in broker.active():
-                        print(row['ref'], broker.status(row['version'])[0])
-                return
-            progress = Progress(cfg, repos, PROFILE.get('gitProgress', {}))
-            ledger = load(HOME / 'ledger.json')
-            for task in items:
-                state = ledger.get(task.source + '/' + task.id, {})
-                if claimed := progress_record(cfg, task, state):
-                    print(task.id, progress.describe(claimed, state) or state['result'])
+            preview_progress(cfg, items, repos)
     else:
         handler = RotatingFileHandler(HOME / 'dispatch.log', maxBytes=512000,
                                       backupCount=2, encoding='utf-8')

@@ -11,7 +11,7 @@ import subprocess
 from urllib.parse import urlsplit
 
 import bridge_sessions as sessions
-from bridge_config import COMPONENTS, PREFIX, REPOS
+from bridge_config import COMPONENTS, PREFIX, REPOS, ROUTES
 from bridge_platform import require_tool
 
 LABELS = ({**{name: spec['name'] for name, spec in COMPONENTS.items()}, 'index': '索引'}
@@ -76,11 +76,40 @@ class Evidence:
     link: str = ''
 
 
-def render(entries, show_links):
+@dataclass(frozen=True)
+class Delivery:
+    """Keep the full merge identity separate from the abbreviated public status."""
+    message: str
+    merge: str = ''
+    sequence: int | None = None
+    prefix: str = ''
+    suffix: str = ''
+
+    def text(self, accepted=False):
+        phase = self.message
+        if accepted and self.merge:
+            phase = '已验收 · ' + phase.removeprefix('已合并 · ')
+        return self.prefix + phase + self.suffix
+
+
+def delivery(entries, route, show_links=False):
+    required = ROUTES.get(route, ())
+    missing = set(required) - {e.name for e in entries}
+    message = render(entries, show_links, missing)
+    if (missing or not entries or (route and not required)
+            or not all(e.status == '已合并' and SHA.fullmatch(e.sha) and e.target for e in entries)):
+        return Delivery(message)
+    proof = sorted((e.name, e.sha, e.target) for e in entries)
+    return Delivery(message, hashlib.sha256(json.dumps(proof).encode()).hexdigest())
+
+
+def render(entries, show_links, missing=()):
     if not entries:
         return ''
     states = {e.status for e in entries}
-    if len(states) == 1:
+    if missing and '已合并' in states:
+        title = '部分已合并'
+    elif len(states) == 1:
         title = entries[0].status
     elif '已合并' in states:
         title = '部分已合并'
@@ -97,6 +126,7 @@ def render(entries, show_links):
             bits.append(match[1] if match else target)
         bits.append(e.sha[:8])
         details.append(' '.join(bits))
+    details.extend(f'{LABELS[name]} 暂无提交证据' for name in sorted(missing))
     links = [e.link for e in entries if show_links and e.link]
     return ' · '.join([title, ' / '.join(details), *links])
 
@@ -218,7 +248,10 @@ class Progress:
         return Evidence(name, sha, '已提交，远端待核对' if unknown else '本地已提交')
 
     def describe(self, task, state):
-        return render(self.evidence(task, state), self.show_links)
+        return self.delivery(task, state).text()
+
+    def delivery(self, task, state):
+        return delivery(self.evidence(task, state), task.route, self.show_links)
 
     def evidence(self, task, state):
         if not self.branches or task.for_check:

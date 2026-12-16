@@ -258,12 +258,68 @@ class DispatchFleet(unittest.TestCase):
         self.assertFalse(self.broker.reports(B)['jobs'])
         self.assertEqual(self.broker.reports(A)['jobs'][0]['version'], v)
         self.assertRaises(Refused, self.broker.report, B, **proof(job), evidence=evidence)
-        for bad in (dict(target='secret'), dict(status='伪造'), dict(link='untrusted'), dict(sha='0')):
+        for bad in (dict(target='secret'), dict(status='伪造'), dict(link='untrusted'), dict(sha='0'),
+                    dict(status='已验收', target=''), dict(status='确认验收', target='')):
             self.assertRaises(Refused, self.broker.report, A, **proof(job), evidence=[dict(evidence[0], **bad)])
         self.broker.report(A, **proof(job), evidence=evidence)
         self.assertIn('已合并', self.broker.status(v)[0])
         self.submit(replace(self.task, device=B), 14)
         self.assertRaises(Refused, self.broker.report, A, **proof(job), evidence=evidence)
+
+    def test_legacy_display_requires_a_new_structured_report_from_the_same_owner(self):
+        version = self.submit()
+        self.heartbeat(A)
+        job = self.broker.claim(A)
+        self.start(A, job)
+        thread = str(uuid4())
+        self.broker.finish(A, **proof(job), outcome='review', thread=thread)
+        with self.broker.transaction() as db:
+            db.execute('UPDATE jobs SET git=? WHERE version=?', ('已合并 · 客户端 main bbbbbbbb', version))
+        self.restart()
+        legacy, tid = self.broker.delivery(version)
+        self.assertEqual(tid, thread)
+        self.assertIn('已合并', legacy.text())
+        self.assertFalse(legacy.merge)
+        entry = dict(name='desktop', sha='b' * 40, status='已合并', target='main')
+        self.broker.report(A, **proof(job), evidence=[entry])
+        first, _ = self.broker.delivery(version)
+        self.assertTrue(first.merge)
+        self.assertEqual(first.text(), legacy.text())
+        self.restart()
+        self.broker.report(A, **proof(job), evidence=[dict(entry, sha='b' * 8 + 'a' * 32)])
+        later, _ = self.broker.delivery(version)
+        self.assertGreater(later.sequence, first.sequence)
+        self.assertNotEqual(later.merge, first.merge)
+        self.assertEqual(later.text(), first.text())
+        self.broker.handoff(version)
+        self.assertFalse(self.broker.delivery(version)[0].merge)
+
+    def test_scope_or_required_component_mismatch_prevents_signoff(self):
+        version = self.submit(replace(self.task, route='双端开发'))
+        self.heartbeat(A)
+        job = self.broker.claim(A)
+        self.start(A, job)
+        self.broker.finish(A, **proof(job), outcome='review', thread=str(uuid4()))
+        evidence = [dict(name='desktop', sha='b' * 40, status='已合并', target='main')]
+        self.broker.report(A, **proof(job), evidence=evidence)
+        report, _ = self.broker.delivery(version)
+        self.assertFalse(report.merge)
+        self.assertIn('部分已合并', report.text())
+        self.profile['gitProgress']['branches']['server'] = ['main']
+        self.restart()
+        evidence.append(dict(name='server', sha='c' * 40, status='已合并', target='main'))
+        self.assertRaises(Refused, self.broker.report, A, **proof(job), evidence=evidence)
+        self.assertFalse(self.broker.delivery(version)[0].merge)
+
+    def test_progress_preview_does_not_requeue_expired_reservations(self):
+        version = self.submit()
+        self.heartbeat(A)
+        self.broker.claim(A)
+        self.now += RESERVE + 1
+        preview = Broker(self.broker.path, self.profile, PINS, None, clock=lambda: self.now, read_only=True)
+        self.assertEqual(preview.active()[0]['stage'], 'reserved')
+        self.assertIn('已预约', preview.status(version)[0])
+        self.assertEqual(self.broker.active()[0]['stage'], 'waiting')
 
     def test_capacity_and_serial_acceptance(self):
         for i in range(3):

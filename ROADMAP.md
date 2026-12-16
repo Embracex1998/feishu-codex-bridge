@@ -13,6 +13,7 @@
 | 已有项目开启补全 | 只读检查列名、文本与单选类型，原有发布继续显示原会话和 Git 进度 | [表头测试](scripts/test_bridge_fields.py) · [旧回执与重启](scripts/test_bridge_delivery.py) |
 | 任务分配 | 相同文案在建议模式下只评审，开启项目授权后在独立工作树改字并校验 | [策略测试](scripts/test_bridge_policy.py) · [派单测试](scripts/test_dispatch_worker.py) |
 | 设备指派 | 两个隔离执行端、SQLite 持久化、HTTP 与 HTTPS 回环，验证竞争、撤回、失联和重启 | [领取与认证](scripts/test_bridge_fleet.py) · [端到端场景](scripts/test_bridge_delivery.py) |
+| 合并后验收 | 临时 Git 仓库验证提交、推送、合并。合成表验证负责人确认与撤销、双端缺项、版本变更、断线补报及重启恢复。未在真实业务表签收 | [单机验收](scripts/test_delivery_acceptance.py) · [多机交付](scripts/test_bridge_delivery.py) · [操作步骤](COOKBOOK.md#合并后确认验收) |
 | 原生与 ACP | Windows 使用真实 Codex 和 OpenCode 2.0.24，在同一张模拟表派发评审。独立覆盖权限拒绝、取消、会话恢复 | [真实客户端联调](scripts/test_native_local.py) · [OpenCode 测试](scripts/test_opencode_local.py) |
 | macOS 运行 | Windows 与 macOS 15 Intel 持续执行离线回归，覆盖单实例、模拟唤醒和临时登录项。真实 Git 提交、推送、合并仅在临时本地仓库完成 | [平台测试](scripts/test_bridge_platform.py) · [双平台 CI](https://github.com/Embracex1998/feishu-codex-bridge/actions/workflows/tests.yml) |
 

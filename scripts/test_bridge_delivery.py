@@ -178,6 +178,39 @@ class Delivery(SimulatedSource):
         self.assertEqual(len([w for w in self.writes if w[1] == '+record-batch-update']), 2)
         self.assertEqual([r['stage'] for r in self.monitor.broker.active()], ['done', 'done'])
 
+    def test_single_machine_git_link_and_acceptance_follow_one_published_thread(self):
+        del self.profile['coordinator']
+        self.profile['gitProgress']['links'] = True
+        self.restart()
+        self.publish('recSingle', '立即执行。修改合成样本', **{ASSIGN: '客户端开发'})
+        for _ in range(3):
+            self.scan()
+        thread, = LocalCodex.calls
+        row = self.row('recSingle')
+        self.assertEqual(row['Codex 会话'], 'codex://threads/' + thread)
+        worktree = self.home / 'trees/bridge-task-recsingle/desktop'
+        bare = self.home / 'single.git'
+        git = sessions.git
+        git(self.home, 'clone', '--bare', str(self.repos['desktop']), str(bare))
+        git(self.repos['desktop'], 'remote', 'add', 'origin', str(bare))
+        (worktree / 'README.md').write_text('synthetic change', encoding='utf-8')
+        git(worktree, 'commit', '-am', 'single fixture')
+        sha = git(worktree, 'rev-parse', 'HEAD')
+        git(worktree, 'push', 'origin', 'HEAD:refs/heads/main')
+        url = 'https://example.invalid/synthetic'
+        with patch.object(git_progress, 'project_url', return_value=url):
+            self.scan()
+            suffix = f' · 客户端 main {sha[:8]} · {url}/-/commit/{sha}'
+            self.assertEqual(row['Codex 执行状态'], '已合并' + suffix)
+            self.edit('recSingle', {'Codex 执行状态': '确认验收'})
+            self.scan()
+            self.restart()
+            self.scan()
+            self.assertEqual(row['Codex 执行状态'], '已验收' + suffix)
+            self.assertIn('已验收' + suffix, self.preview())
+        self.assertEqual(row['Codex 会话'], 'codex://threads/' + thread)
+        self.assertEqual(LocalCodex.calls, [thread])
+
     def test_acp_explicit_edit_real_git_evidence_and_late_human_merge(self):
         self.start_server()
         self.register(WRITER, 'modify')
@@ -210,6 +243,36 @@ class Delivery(SimulatedSource):
                 self.assertIn(expected, message)
                 self.assertIn(sha[:8], message)
                 self.assertNotIn('https://', message)
+            # A cached merge cannot authorize a new sign-off while the device is offline.
+            self.edit('recEdit', {'Codex 执行状态': '确认验收'})
+            self.scan()
+            self.restart()
+            self.scan()
+            self.assertEqual(self.row('recEdit')['Codex 执行状态'], '确认验收')
+            self.assertIn(message, self.preview())
+            self.assertEqual(b.reports(), 0)
+            self.scan()
+            accepted = message.replace('已合并', '已验收')
+            self.assertIn(B + ' · ' + WRITER, accepted)
+            self.assertEqual(self.row('recEdit')['Codex 执行状态'], accepted)
+            self.assertFalse(self.row('recEdit').get('Codex 会话'))
+            self.assertIn(accepted, self.preview())
+            self.restart()
+            self.scan()
+            self.assertEqual(self.row('recEdit')['Codex 执行状态'], accepted)
+            self.edit('recEdit', {'Codex 执行状态': '撤销验收'})
+            self.scan()
+            self.assertEqual(self.row('recEdit')['Codex 执行状态'], message)
+            # A different commit reported while confirmation is pending must be shown first.
+            self.edit('recEdit', {'Codex 执行状态': '确认验收'})
+            self.scan()
+            (worktree / 'sample.txt').write_text('revised', encoding='utf-8')
+            git(worktree, 'commit', '-am', 'follow-up')
+            git(worktree, 'push', 'origin', 'HEAD:refs/heads/main')
+            self.assertEqual(b.reports(), 0)
+            self.scan()
+            self.assertEqual(self.row('recEdit')['Codex 执行状态'],
+                             message.replace(sha[:8], git(worktree, 'rev-parse', 'HEAD')[:8]))
         self.assertFalse(LocalCodex.calls)
 
     def test_resumption_and_declared_new_session_only(self):

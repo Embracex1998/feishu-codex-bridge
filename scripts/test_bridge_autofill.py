@@ -11,6 +11,7 @@ from uuid import uuid4
 import bridge_autofill as fill
 import feishu_dispatch as scanner
 import feishu_tasks as tasks
+from git_progress import Evidence
 from test_bridge_simulation import SimulatedSource
 
 COLUMNS = {'任务目标': '一行概括目标', '使用场景': '典型使用场景', '用户故事': '用户故事',
@@ -61,10 +62,11 @@ class RowCompletion(SimulatedSource):
         self.assertEqual(self.writes, [])
         self.assertEqual(self.monitor.ledger['研发/' + KEY], state)
         self.restart()
-        with patch.object(self.monitor.progress, 'describe', return_value='已推送') as describe:
+        with patch.object(self.monitor.progress, 'evidence',
+                          return_value=[Evidence('desktop', 'a' * 40, '已推送')]) as evidence:
             self.scan()
-            self.assertEqual(describe.call_args.args[0].digest, state['digest'])
-        self.assertEqual(self.row['Codex 执行状态'], '已推送')
+            self.assertEqual(evidence.call_args.args[0].digest, state['digest'])
+        self.assertEqual(self.row['Codex 执行状态'], '已推送 · 客户端 aaaaaaaa')
         self.assertEqual(self.row['Codex 会话'], 'codex://threads/' + state['thread'])
         self.assertEqual(len(self.calls), 1)
         self.ask.assert_not_called()
@@ -128,8 +130,24 @@ class RowCompletion(SimulatedSource):
         self.assertEqual(self.row['用户故事'], ' ')
         self.assertEqual(self.ask.call_args.args[1]['已有内容'], {'任务目标': '人工填写', '用户故事': ' '})
 
+    def test_filled_release_can_be_signed_off_without_regenerating_or_dispatching(self):
+        for _ in range(6):
+            self.scan()
+        self.restart()
+        merged = Evidence('desktop', 'a' * 40, '已合并', 'main')
+        with patch.object(scanner.Progress, 'evidence', return_value=[merged]):
+            self.scan()
+            self.edit(KEY, {'Codex 执行状态': '确认验收'})
+            self.scan()
+            self.assertEqual(self.row['Codex 执行状态'], '已验收 · 客户端 main aaaaaaaa')
+            self.assertIn('已验收', self.preview())
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.patches()), 1)
+        self.assertEqual(self.ask.call_count, 1)
+
     def test_invalid_extra_fields_and_option_fail_closed(self):
         for override in ({'Codex 派单': '客户端开发'}, {'建议优先级': '最高'}, {'风险提示': '立即执行'},
+                         {'风险提示': '确认验收'}, {'风险提示': '撤销验收'},
                          {'风险提示': ''}, {'风险提示': '=SUM(A1)'}, {'风险提示': ['多值']}):
             self.ask.return_value = GENERATED | override
             self.publish(KEY, TITLE)
