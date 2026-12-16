@@ -24,6 +24,7 @@
 ## 已验证经验
 
 - 同一仓库的多个目录组件共享引用。用精确任务分支和可达提交核对进度，不能仅凭任务编号判定合并。回归见 `scripts/test_git_progress.py`。
+- 验收必须绑定原发布、完整提交号与目标分支。短号相同或分支展示名相同仍可能是不同交付。多机确认后等待原设备的新报告，回归见 `scripts/test_delivery_acceptance.py` 和 `scripts/test_bridge_delivery.py`。
 - 稀疏工作树复用前核对范围和固定版本，避免在已扩大范围的检出中运行。回归见 `scripts/test_mapped_sessions.py`。
 - 映射可能被扫描器和执行端分别绑定。确认草稿时也要核对没有飞书配置的独立执行端，保存前复查并发初始化。见 `scripts/test_bridge_mapping.py`。
 - 回写业务空列时先保存本机凭据，回读必须同时匹配预期摘要、空白旧值和唯一变更事件。超时只能核对，不能重放。见 `scripts/test_bridge_autofill.py`。
@@ -51,6 +52,7 @@ git ls-files -ci --exclude-standard
 
 <!-- openspec-index:start -->
 - [agent-sessions](openspec/specs/agent-sessions/spec.md) · 2 项需求 · 4 个场景 · `69363b467691`
+- [delivery-acceptance](openspec/specs/delivery-acceptance/spec.md) · 3 项需求 · 9 个场景 · `2686ab9aaa8e`
 - [device-dispatch](openspec/specs/device-dispatch/spec.md) · 3 项需求 · 8 个场景 · `083e6ae4ebf1`
 - [host-runtime](openspec/specs/host-runtime/spec.md) · 2 项需求 · 4 个场景 · `9b339a666e9e`
 - [project-guidance](openspec/specs/project-guidance/spec.md) · 2 项需求 · 3 个场景 · `945babe6bfc2`

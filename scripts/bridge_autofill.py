@@ -13,7 +13,7 @@ PROTECTED = re.compile(
     r'任务状态|状态|指定|设备|电脑|会话|附件|图片|关联|父记录|版本号|依赖|计划完成|日期|时间|'
     r'研发回复|进度说明|备注|阶段[/／]?任务|问题描述|凭证|密钥|令牌|密码|权限|'
     r'assignee|publisher|status|owner|secret|token|password|^fld[a-z0-9]+$', re.I)
-UNSAFE = re.compile(r'立即执行|确认发布|提交验收|无需审批|已验收|已上线|已部署|已合并|@|://|[\x00-\x1f\x7f]')
+UNSAFE = re.compile(r'立即执行|确认发布|提交验收|确认验收|撤销验收|无需审批|已验收|已上线|已部署|已合并|@|://|[\x00-\x1f\x7f]')
 
 
 def validate(config):

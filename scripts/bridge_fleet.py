@@ -11,10 +11,11 @@ from threading import RLock
 import time
 from uuid import UUID
 
+from bridge_autofill import fingerprint
 from bridge_devices import CODEX, DIGEST, agents, contract
 from bridge_transport import Refused, encode, new_key
 from feishu_tasks import Task, token
-from git_progress import Evidence, SHA, render
+from git_progress import Delivery, Evidence, SHA, delivery as git_delivery
 
 ONLINE = 45
 RESERVE = 60
@@ -51,8 +52,9 @@ def eligible(row, device, available):
 
 
 class Broker:
-    def __init__(self, path, profile, pins, verify, *, clock=time.time):
+    def __init__(self, path, profile, pins, verify, *, clock=time.time, read_only=False):
         self.path, self.verify, self.clock = path, verify, clock
+        self.read_only = read_only
         self.contract = contract(profile, 'coordinator', pins)
         identity = contract(dict(profile, taskPolicy=None, gitProgress={}), 'coordinator', pins)
         self.devices = profile['coordinator']['devices']
@@ -60,10 +62,13 @@ class Broker:
         self.online = {}
         self.mutex = RLock()
         with self.transaction(init=True) as db:
-            db.execute('CREATE TABLE IF NOT EXISTS binding (identity TEXT PRIMARY KEY)')
-            db.execute('INSERT INTO binding SELECT ? WHERE NOT EXISTS (SELECT 1 FROM binding)', (identity,))
+            if not read_only:
+                db.execute('CREATE TABLE IF NOT EXISTS binding (identity TEXT PRIMARY KEY)')
+                db.execute('INSERT INTO binding SELECT ? WHERE NOT EXISTS (SELECT 1 FROM binding)', (identity,))
             if db.execute('SELECT identity FROM binding').fetchone()[0] != identity:
                 raise ValueError('任务队列与当前项目或固定版本不匹配，请核对原队列。')
+            if read_only:
+                return
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 version TEXT PRIMARY KEY, ref TEXT NOT NULL, pub INTEGER NOT NULL, payload TEXT NOT NULL,
                 scope TEXT NOT NULL,
@@ -71,6 +76,10 @@ class Broker:
                 current INTEGER NOT NULL DEFAULT 1, stage TEXT NOT NULL DEFAULT 'waiting',
                 owner TEXT, actor TEXT, ticket TEXT, pulse REAL, thread TEXT, phase TEXT,
                 outcome TEXT, git TEXT, transferred INTEGER NOT NULL DEFAULT 0)""")
+            # A legacy jobs.git display has no full commit IDs. Wait for the next device report.
+            if 'git_sequence' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
+                db.execute('ALTER TABLE jobs ADD COLUMN git_sequence INTEGER NOT NULL DEFAULT 0')
+                db.execute('ALTER TABLE jobs ADD COLUMN merge_id TEXT')
             db.execute('CREATE UNIQUE INDEX IF NOT EXISTS latest ON jobs(ref) WHERE current=1')
             db.execute('CREATE INDEX IF NOT EXISTS history ON jobs(ref, pub)')
             db.execute('CREATE UNIQUE INDEX IF NOT EXISTS busy ON jobs(ref) WHERE ' + BUSY)
@@ -79,8 +88,12 @@ class Broker:
 
     @contextmanager
     def transaction(self, init=False):
-        with self.mutex, closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+        path = Path(self.path).resolve().as_uri() + '?mode=ro' if self.read_only else self.path
+        with self.mutex, closing(sqlite3.connect(path, timeout=10, uri=self.read_only)) as db, db:
             db.row_factory = sqlite3.Row
+            if self.read_only:
+                yield db
+                return
             db.execute('BEGIN IMMEDIATE')
             if not init:
                 now = self.clock()
@@ -277,7 +290,7 @@ class Broker:
         with self.transaction() as db:
             rows = db.execute("""SELECT rowid,version,ticket,thread FROM jobs WHERE rowid>? AND owner=?
                                AND current=1 AND stage='done' AND ticket IS NOT NULL AND outcome=mode AND acceptance=0
-                               ORDER BY rowid LIMIT 100""", (after, device))
+                               AND scope=? ORDER BY rowid LIMIT 100""", (after, device, self.contract))
             return {'jobs': [dict(r) for r in rows]}
 
     def report(self, device, version, ticket, evidence):
@@ -293,9 +306,14 @@ class Broker:
             entries[e.name] = e
         with self.transaction() as db:
             row = self.owned(db, device, version, ticket, ('done',))
-            if not row['current'] or row['mode'] != row['outcome'] or row['acceptance']:
+            if (not row['current'] or row['mode'] != row['outcome'] or row['acceptance']
+                    or row['scope'] != self.contract):
                 raise Refused()
-            db.execute('UPDATE jobs SET git=? WHERE version=?', (render(list(entries.values()), False), version))
+            report = git_delivery(list(entries.values()), payload(row)['task']['route'])
+            merge = (fingerprint([device, row['actor'], row['thread'], ticket, report.merge])
+                     if report.merge else None)
+            db.execute('UPDATE jobs SET git=?, merge_id=?, git_sequence=git_sequence+1 WHERE version=?',
+                       (report.message, merge, version))
         return {}
 
     def request(self, device, action, params):
@@ -329,14 +347,20 @@ class Broker:
         return '等待空闲名额'
 
     def status(self, version):
+        report, thread = self.delivery(version)
+        return report.text(), thread
+
+    def delivery(self, version):
         with self.transaction() as db:
             row = db.execute('SELECT * FROM jobs WHERE version=?', (version,)).fetchone()
             if not row or not row['current']:
-                return '原预约已撤回 · 请重新发布', None
+                return Delivery('原预约已撤回 · 请重新发布'), None
             stage = row['stage']
             reason = payload(row)['decision']['reason']
+            prefix = merge = ''
+            sequence = None
             if stage == 'waiting':
-                message = self.wait_reason(db, row)
+                phase = self.wait_reason(db, row)
             else:
                 if stage == 'reserved':
                     phase = '已预约 · 开工前复核'
@@ -344,12 +368,14 @@ class Broker:
                     phase = '结果不明 · 待核对原会话，禁止重复领取'
                 elif stage in ('done', 'duplicate'):
                     phase = row['git'] or RESULTS[row['outcome']]
+                    if (stage == 'done' and row['scope'] == self.contract and row['ticket']
+                            and not row['transferred'] and 'merge_id' in row.keys() and row['merge_id']):
+                        merge, sequence = row['merge_id'], row['git_sequence']
                 else:
                     phase = PHASES[row['phase']]
-                message = f"{row['owner']} · {row['actor']} · {phase}"
-            if reason:
-                message += ' · ' + reason
-            return message, row['thread'] if row['actor'] == CODEX else None
+                prefix = f"{row['owner']} · {row['actor']} · "
+            report = Delivery(phase, merge, sequence, prefix, ' · ' + reason if reason else '')
+            return report, row['thread'] if row['actor'] == CODEX else None
 
     def active(self, *, include_previous=False):
         with self.transaction() as db:

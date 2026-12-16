@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import feishu_dispatch as worker
+from git_progress import Delivery
 from test_task_sessions import item
 
 
@@ -34,9 +35,9 @@ class GitProgressRouteTests(unittest.TestCase):
         self.original = dict(self.receipt, done_stamp=self.task.stamp)
         worker.save(root / 'ledger.json', {self.key: self.original})
         self.monitor = worker.Monitor(self.cfg, {}, self.pool)
-        self.progress = self.enterContext(patch.object(self.monitor, 'progress', spec=['describe', 'reset']))
+        self.progress = self.enterContext(patch.object(self.monitor, 'progress', spec=['delivery', 'reset']))
         self.message = '客户端 · 已提交 abc1234'
-        self.progress.describe.return_value = self.message
+        self.progress.delivery.return_value = Delivery(self.message)
 
     def tearDown(self):
         self.pool.submit.assert_not_called()
@@ -44,7 +45,7 @@ class GitProgressRouteTests(unittest.TestCase):
 
     def test_completed_review_may_have_followup_commits(self):
         self.monitor.route(self.task, 60)
-        self.progress.describe.assert_called_once_with(self.task, self.original)
+        self.progress.delivery.assert_called_once_with(self.task, self.original)
         self.update.assert_called_once_with(self.cfg, self.task, self.message, self.original['thread'])
         self.history.assert_not_called()
         self.assertEqual(self.monitor.ledger[self.key], self.original)
@@ -54,24 +55,24 @@ class GitProgressRouteTests(unittest.TestCase):
                       thread=str(uuid4()), result='已转开发')
         self.monitor.ledger[self.key] = active.copy()
         self.monitor.route(self.task, 60)
-        self.progress.describe.assert_called_once_with(self.task, active)
+        self.progress.delivery.assert_called_once_with(self.task, active)
         self.update.assert_called_once_with(self.cfg, self.task, self.message, active['thread'])
         self.assertEqual(self.monitor.ledger[self.key], active)
 
     def test_no_git_evidence_keeps_dispatch_result(self):
-        self.progress.describe.return_value = ''
+        self.progress.delivery.return_value = Delivery('')
         self.monitor.route(self.task, 60)
-        self.progress.describe.assert_called_once_with(self.task, self.original)
+        self.progress.delivery.assert_called_once_with(self.task, self.original)
         self.update.assert_called_once_with(self.cfg, self.task, self.original['result'], self.original['thread'])
         self.assertEqual(self.monitor.ledger[self.key], self.original)
 
     def test_tracking_error_preserves_previous_remote_status_and_local_receipt(self):
         task = replace(self.task, progress=self.message)
-        self.progress.describe.side_effect = RuntimeError('Tracking unavailable')
+        self.progress.delivery.side_effect = RuntimeError('Tracking unavailable')
         with patch.object(worker, 'identity', return_value=task.publisher), \
                 patch.object(worker, 'fetch', return_value=[task]), self.assertLogs(worker.LOG, 'WARNING'):
             self.assertEqual(self.monitor.cycle()['git_errors'], 1)
-        self.progress.describe.assert_called_once_with(task, self.original)
+        self.progress.delivery.assert_called_once_with(task, self.original)
         self.update.assert_not_called()
         self.assertEqual(worker.load(self.monitor.book)[self.key], self.original)
 
@@ -80,13 +81,13 @@ class GitProgressRouteTests(unittest.TestCase):
                        dict(stamp=''), dict(publisher='ou_other')):
             with self.subTest(change=change):
                 self.monitor.route(replace(self.task, **change), 60)
-                self.progress.describe.assert_not_called()
+                self.progress.delivery.assert_not_called()
                 self.update.assert_not_called()
 
     def test_withdrawal_with_existing_status_uses_pause_notice_only(self):
         task = replace(self.task, release='已撤回', progress=self.message)
         self.monitor.route(task, 60)
-        self.progress.describe.assert_not_called()
+        self.progress.delivery.assert_not_called()
         self.update.assert_called_once()
         self.assertIn('已撤回', self.update.call_args.args[2])
         self.assertNotIn(self.message, self.update.call_args.args[2])
@@ -99,14 +100,14 @@ class GitProgressRouteTests(unittest.TestCase):
                 self.monitor.ledger[self.key] = state.copy()
                 self.update.reset_mock()
                 self.monitor.route(task, 60)
-                self.progress.describe.assert_not_called()
+                self.progress.delivery.assert_not_called()
                 self.assertTrue(all(call.args[2] != self.message for call in self.update.call_args_list))
 
     def test_running_job_keeps_its_in_progress_status(self):
         self.monitor.jobs[self.key] = (Mock(), False)
         self.monitor.ledger[self.key]['pending'] = self.version
         self.monitor.route(self.task, 60)
-        self.progress.describe.assert_not_called()
+        self.progress.delivery.assert_not_called()
         self.update.assert_called_once()
         self.assertIn('评审中', self.update.call_args.args[2])
 
@@ -114,5 +115,5 @@ class GitProgressRouteTests(unittest.TestCase):
         task = replace(self.task, route='提交验收')
         self.assertTrue(task.for_check)
         self.monitor.route(task, 60)
-        self.progress.describe.assert_not_called()
+        self.progress.delivery.assert_not_called()
         self.update.assert_called_once_with(self.cfg, task, self.original['result'], self.original['thread'])

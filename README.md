@@ -6,7 +6,7 @@
 
 ![飞书派单加速演示。第一行发布后先评审，负责人授权开发后，同一行依次显示本地已提交、已推送和已合并。第二行保持草稿。](docs/feishu-git-progress.gif)
 
-启用 [Git 进度核对](#会话接续后的-git-进度) 后，在原行的 `Codex 执行状态` 就能看到提交、推送和合并进度。[按钮 Cookbook](COOKBOOK.md) 介绍如何配置发布按钮、验证回执，以及判断哪些组件还没合并。
+启用 [Git 进度核对](#会话接续后的-git-进度) 后，在原行的 `Codex 执行状态` 就能跟踪 **本地已提交 → 已推送 → 已合并 → 已验收**。前三步自动核对，最后一步由负责人复测后[确认验收](COOKBOOK.md#合并后确认验收)。
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
@@ -56,6 +56,8 @@ python -B -X utf8 scripts/bridge_mapping.py suggest '修复前端页面和登录
 ## 会话接续后的 Git 进度
 
 在 `bridge.local.json` 配置 `gitProgress.branches`，为每个组件填写可信目标分支，具体结构见 [bridge.example.json](bridge.example.json)。每次扫描都会核对已领取的原记录与实际工作树。即使首轮只做评审，后续在桌面会话提交代码，飞书的 `Codex 执行状态` 也能显示本地提交、推送或合并进度。会话链接、业务状态和验收结论保持独立。
+
+看到“已合并”且复测通过后，负责人只需在原行 `Codex 执行状态` 中输入 `确认验收`。扫描器核对通过后会显示 `已验收 · 客户端 main a1b2c3d4` 等回执。无需加列或重新发布。输入 `撤销验收` 可恢复合并进度。`提交验收` 派发的独立会话负责出报告，最终结论由负责人确认。
 
 使用 `python -B -X utf8 scripts/feishu_dispatch.py progress` 只读预览。要在状态末尾附上已核实的 GitLab 提交链接，可设置 `gitProgress.links` 为 `true`。旧配置未提供 `gitProgress` 时，保持原行为。详见[判定规则](docs/运行与迁移.md#git-进度核对)。
 
